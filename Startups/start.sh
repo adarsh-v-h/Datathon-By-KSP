@@ -4,7 +4,7 @@
 
 set -e
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 # Colors
@@ -46,7 +46,7 @@ echo -e "${GREEN}✓ All tests passed${NC}"
 # 2. DB ping
 echo ""
 echo -e "${CYAN}[2/4] Checking database connectivity...${NC}"
-python backend/debug_tools.py db
+python backend/tools/debug_tools.py db
 if [ $? -ne 0 ]; then
     echo -e "${RED}Database check failed. Verify .env credentials.${NC}"
     exit 1

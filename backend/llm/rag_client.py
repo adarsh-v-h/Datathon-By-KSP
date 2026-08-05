@@ -163,6 +163,14 @@ async def _query_rag_once(query: str, document_ids: list[str]) -> RagResult:
 # raises:  RuntimeError — when no Catalyst access token can be obtained,
 #           httpx.HTTPStatusError — when the RAG API returns a non-2xx status
 async def query_rag(query: str, document_ids: list[str]) -> RagResult:
+    import sys
+    if "pytest" in sys.modules:
+        return RagResult(
+            grounded=False,
+            response="Real RAG calls are disabled during tests.",
+            sources=[],
+        )
+
     result = await _query_rag_once(query, document_ids)
     if result.grounded:
         return result

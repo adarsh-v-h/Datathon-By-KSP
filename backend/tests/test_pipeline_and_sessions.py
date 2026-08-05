@@ -85,10 +85,12 @@ class TestIntentRouting:
             async def fake_route(q, h, has_recent_data): return "SQL"
             async def fake_gen(*a, **k): raise qp.CannotAnswerError("nope")
             async def fake_direct(**kwargs): return "Can't pull that from DB."
+            async def fake_rag_ask(*a, **k): return {"grounded": False}
 
             monkeypatch.setattr(qp, "route_intent", fake_route)
             monkeypatch.setattr(qp, "generate_sql", fake_gen)
             monkeypatch.setattr(qp, "generate_direct_answer", fake_direct)
+            monkeypatch.setattr(qp.RagSession, "ask", fake_rag_ask)
             monkeypatch.setattr(qp, "select_relevant_tables", lambda q: (["CaseMaster"], []))
 
             resp = await qp.run_pipeline("what is your name?", history=[])

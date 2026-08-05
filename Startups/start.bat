@@ -3,7 +3,8 @@ REM KSP Crime Intelligence — Start Script (Windows)
 REM Runs tests, starts backend, then starts frontend.
 
 setlocal enabledelayedexpansion
-cd /d "%~dp0"
+cd /d "%~dp0.."
+set ROOT=%CD%
 
 echo ═══════════════════════════════════════════════════
 echo   KSP Crime Intelligence — Startup
@@ -38,7 +39,7 @@ echo √ All tests passed
 REM 2. DB ping
 echo.
 echo [2/4] Checking database connectivity...
-python backend\debug_tools.py db
+python backend\tools\debug_tools.py db
 if errorlevel 1 (
     echo Database check failed. Verify .env credentials.
     exit /b 1
@@ -47,7 +48,7 @@ if errorlevel 1 (
 REM 3. Start backend in a new window
 echo.
 echo [3/4] Starting backend (port 8000)...
-start "KSP Backend" cmd /k "cd /d %~dp0 && .venv\Scripts\activate.bat && uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload"
+start "KSP Backend" cmd /k "cd /d %ROOT% && .venv\Scripts\activate.bat && uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload"
 
 REM Wait for backend to start
 timeout /t 5 /nobreak >nul
@@ -63,7 +64,7 @@ echo √ Backend running
 REM 4. Start frontend in a new window
 echo.
 echo [4/4] Starting frontend (port 5173)...
-start "KSP Frontend" cmd /k "cd /d %~dp0\frontend && npm install --silent 2>nul && npm run dev"
+start "KSP Frontend" cmd /k "cd /d %ROOT%\frontend && npm install --silent 2>nul && npm run dev"
 
 timeout /t 3 /nobreak >nul
 
