@@ -67,6 +67,12 @@ async def check_login_attempt(ip: str, badge_number: str) -> LoginRateLimitResul
     now = time.time()
     elapsed = now - window_start
 
+    # Reset counter if 1 hour has passed since the first failure
+    if elapsed >= 3600:
+        count = 0
+        window_start = now
+        elapsed = 0
+
     # Check hard lockout threshold
     if count >= MAX_ATTEMPTS:
         retry_after = max(1, int(3600 - elapsed))
@@ -91,6 +97,7 @@ async def record_failed_attempt(ip: str, badge_number: str) -> None:
     key = _make_cache_key(ip, badge_number)
     count = 0
     now = time.time()
+    window_start = now
 
     try:
         from db.cache_client import get_value, put_value
@@ -98,17 +105,30 @@ async def record_failed_attempt(ip: str, badge_number: str) -> None:
         if val is not None:
             parts = str(val).split(":")
             count = int(parts[0])
+            if len(parts) > 1:
+                window_start = float(parts[1])
+
+        # If window has expired, reset count and set window start to now
+        if now - window_start >= 3600:
+            count = 0
+            window_start = now
 
         new_count = count + 1
-        new_val = f"{new_count}:{now}"
+        new_val = f"{new_count}:{window_start}"
         success = await put_value(key, new_val, expiry_in_hours=WINDOW_HOURS)
         if not success:
-            entry = _local_memory_fallback.get(key, {"count": count, "window_start": now})
+            entry = _local_memory_fallback.get(key, {"count": count, "window_start": window_start})
+            if now - entry["window_start"] >= 3600:
+                entry["count"] = 0
+                entry["window_start"] = now
             entry["count"] += 1
             _local_memory_fallback[key] = entry
     except Exception as e:
         _log(f"[FALLBACK] Login Rate Limiter: Catalyst Cache write failed ({e}). Recording attempt in local memory.")
         entry = _local_memory_fallback.get(key, {"count": 0, "window_start": now})
+        if now - entry["window_start"] >= 3600:
+            entry["count"] = 0
+            entry["window_start"] = now
         entry["count"] += 1
         _local_memory_fallback[key] = entry
 
