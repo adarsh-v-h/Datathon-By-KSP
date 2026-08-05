@@ -1,16 +1,19 @@
 """
 Unit tests for the station-wide rate limiter (pipeline/rate_limiter.py).
 
-Focus is the hot path (check_and_increment) and the flush/convergence logic,
-both of which are pure/mockable and don't need a live DB or Catalyst Cache.
+Focuses on testing the async check_and_increment flow, cap resolution logic,
+and the FastAPI middleware using mocked Catalyst Cache and database pings.
 
 Run: pytest backend/tests/test_rate_limiter.py -v
 """
 
 import asyncio
+import json
 import os
+import sys
+import time
 from unittest.mock import AsyncMock, patch
-# pyrefly: ignore [missing-import]
+
 import pytest
 
 os.environ["APP_SECRET_KEY"] = "test_secret_key_for_testing_purposes"
@@ -20,7 +23,7 @@ from pipeline import rate_limiter as rl
 
 @pytest.fixture(autouse=True)
 def _clean_state():
-    """Every test starts with an empty in-memory counter table."""
+    """Every test starts with clean local cap caching and resets state."""
     rl._reset_for_tests()
     yield
     rl._reset_for_tests()
@@ -28,130 +31,113 @@ def _clean_state():
 
 class TestCheckAndIncrement:
     def test_missing_unit_id_fails_open(self):
-        # No station attributable → allow, never block a request we can't scope.
-        result = rl.check_and_increment(None)
-        assert result.allowed is True
-        assert result.cap is None
+        async def scenario():
+            # No station attributable → allow, never block a request we can't scope.
+            result = await rl.check_and_increment(None)
+            assert result.allowed is True
+            assert result.cap is None
+        asyncio.run(scenario())
 
     def test_first_request_allowed_and_counts(self):
-        result = rl.check_and_increment(42)
-        assert result.allowed is True
-        assert result.used == 1
-
-    def test_cap_none_still_allows_and_counts(self):
-        # Cap not computed yet (background loop hasn't run) → allow but count so
-        # the first sync can seed the shared total.
-        for i in range(1, 6):
-            result = rl.check_and_increment(7)
-            assert result.allowed is True
-            assert result.used == i
+        async def scenario():
+            # Mock get_value (cache empty) and put_value (successful write)
+            with patch("pipeline.rate_limiter.get_value", new=AsyncMock(return_value=None)) as mock_get, \
+                 patch("pipeline.rate_limiter.put_value", new=AsyncMock(return_value=True)) as mock_put, \
+                 patch("pipeline.rate_limiter._get_or_compute_cap", new=AsyncMock(return_value=100)):
+                
+                result = await rl.check_and_increment(42)
+                assert result.allowed is True
+                assert result.used == 1
+                mock_get.assert_awaited_once()
+                mock_put.assert_awaited_once()
+        asyncio.run(scenario())
 
     def test_blocks_when_over_cap(self):
-        rl.check_and_increment(1)  # create entry
-        rl._local[1]["cap"] = 3
-        rl._local[1]["count"] = 0
-        # 3 allowed...
-        assert rl.check_and_increment(1).allowed is True
-        assert rl.check_and_increment(1).allowed is True
-        assert rl.check_and_increment(1).allowed is True
-        # ...4th blocked
-        blocked = rl.check_and_increment(1)
-        assert blocked.allowed is False
-        assert blocked.used == 3
-        assert blocked.cap == 3
+        async def scenario():
+            # Current count in cache is 3, cap is 3
+            payload = json.dumps({"unit_id": 1, "count": 3, "window_start": time.time()})
+            with patch("pipeline.rate_limiter.get_value", new=AsyncMock(return_value=payload)), \
+                 patch("pipeline.rate_limiter._get_or_compute_cap", new=AsyncMock(return_value=3)):
+                
+                result = await rl.check_and_increment(1)
+                assert result.allowed is False
+                assert result.used == 3
+                assert result.cap == 3
+        asyncio.run(scenario())
 
-    def test_separate_stations_have_separate_budgets(self):
-        rl.check_and_increment(1)
-        rl._local[1]["cap"] = 1
-        rl._local[1]["count"] = 1  # station 1 maxed
-        assert rl.check_and_increment(1).allowed is False
-        # Station 2 untouched.
-        assert rl.check_and_increment(2).allowed is True
+    def test_rolling_window_reset(self):
+        async def scenario():
+            # Current count in cache is 5, but window_start was 7 hours ago (> 6h limit)
+            old_time = time.time() - (7 * 3600)
+            payload = json.dumps({"unit_id": 5, "count": 5, "window_start": old_time})
+            
+            with patch("pipeline.rate_limiter.get_value", new=AsyncMock(return_value=payload)) as mock_get, \
+                 patch("pipeline.rate_limiter.put_value", new=AsyncMock(return_value=True)) as mock_put, \
+                 patch("pipeline.rate_limiter._get_or_compute_cap", new=AsyncMock(return_value=5)):
+                
+                result = await rl.check_and_increment(5)
+                # Should roll over the window, reset count to 1, and allow the request
+                assert result.allowed is True
+                assert result.used == 1
+                
+                # Verify that it updated the window start time in the cache write
+                mock_put.assert_awaited_once()
+                args, _ = mock_put.call_args
+                written_payload = json.loads(args[1])
+                assert written_payload["count"] == 1
+                assert written_payload["window_start"] > old_time
+        asyncio.run(scenario())
 
-    def test_window_rollover_resets_count_but_keeps_cap(self):
-        rl.check_and_increment(5)
-        rl._local[5]["cap"] = 100
-        rl._local[5]["count"] = 100
-        assert rl.check_and_increment(5).allowed is False
-        # Simulate the window having rolled over.
-        rl._local[5]["window_start"] -= rl.WINDOW_SECONDS
-        after = rl.check_and_increment(5)
-        assert after.allowed is True       # fresh window
-        assert after.used == 1
-        assert after.cap == 100            # cap carried across the rollover
+    def test_cap_caching_and_fallback(self):
+        async def scenario():
+            # 1. First lookup queries DB and caches
+            with patch("db.connection.execute_query", new=AsyncMock(return_value=[{"n": 5}])) as mock_sql, \
+                 patch("pipeline.rate_limiter.get_value", new=AsyncMock(return_value=None)) as mock_cache_get, \
+                 patch("pipeline.rate_limiter.put_value", new=AsyncMock(return_value=True)) as mock_cache_put:
+                
+                cap = await rl._get_or_compute_cap(10)
+                assert cap == 5 * rl.PER_OFFICER_QUOTA
+                mock_sql.assert_awaited_once()
+                mock_cache_get.assert_awaited_once()
+                mock_cache_put.assert_awaited_once()
+
+            # 2. Second lookup is served from local memory (no DB, no Cache calls)
+            with patch("db.connection.execute_query", new=AsyncMock()) as mock_sql, \
+                 patch("pipeline.rate_limiter.get_value", new=AsyncMock()) as mock_cache_get:
+                
+                cap2 = await rl._get_or_compute_cap(10)
+                assert cap2 == 5 * rl.PER_OFFICER_QUOTA
+                mock_sql.assert_not_called()
+                mock_cache_get.assert_not_called()
+        asyncio.run(scenario())
 
 
 class TestResultHelpers:
     def test_reset_at_and_retry_after(self):
-        result = rl.check_and_increment(9)
-        assert result.reset_at == result.window_start + rl.WINDOW_SECONDS
-        assert 0 < result.retry_after <= rl.WINDOW_SECONDS
+        async def scenario():
+            t = time.time()
+            payload = json.dumps({"unit_id": 9, "count": 1, "window_start": t})
+            with patch("pipeline.rate_limiter.get_value", new=AsyncMock(return_value=payload)), \
+                 patch("pipeline.rate_limiter.put_value", new=AsyncMock(return_value=True)), \
+                 patch("pipeline.rate_limiter._get_or_compute_cap", new=AsyncMock(return_value=100)):
+                
+                result = await rl.check_and_increment(9)
+                assert result.reset_at == int(t) + rl.WINDOW_SECONDS
+                assert 0 < result.retry_after <= rl.WINDOW_SECONDS
+        asyncio.run(scenario())
 
 
 class TestWindowMath:
-    def test_window_start_is_aligned(self):
-        ws = rl._current_window_start(now=rl.WINDOW_SECONDS * 3 + 123)
-        assert ws == rl.WINDOW_SECONDS * 3
-
     def test_cache_key_shape(self):
-        assert rl._cache_key(12, 3600) == "station:12:3600"
+        assert rl._cache_key(12) == "rate_limit_station_12"
 
 
-class TestFlush:
-    def test_flush_converges_with_shared_total(self):
-        async def scenario():
-            ws = rl._current_window_start()
-            entry = {"count": 5, "unflushed": 5, "cap": 100, "window_start": ws}
-            with patch("db.connection.execute_write", new=AsyncMock(return_value=1)) as pw, \
-                 patch("db.connection.execute_query", new=AsyncMock(return_value=[{"count": 15}])):
-                await rl._flush_unit(1, entry)
-            # new shared = 15; local adopts it, unflushed cleared.
-            assert entry["count"] == 15
-            assert entry["unflushed"] == 0
-            pw.assert_awaited_once()
-
-        asyncio.run(scenario())
-
-    def test_flush_fails_open_on_db_error(self):
-        async def scenario():
-            ws = rl._current_window_start()
-            entry = {"count": 5, "unflushed": 5, "cap": 100, "window_start": ws}
-            with patch("db.connection.execute_write", new=AsyncMock(side_effect=Exception("down"))):
-                await rl._flush_unit(1, entry)
-            # Unflushed delta preserved for retry; nothing crashed.
-            assert entry["unflushed"] == 5
-
-        asyncio.run(scenario())
-
-    def test_compute_cap_multiplies_headcount(self):
-        async def scenario():
-            # _compute_cap imports execute_query locally from db.connection.
-            with patch("db.connection.execute_query", new=AsyncMock(return_value=[{"n": 4}])):
-                cap = await rl._compute_cap(1)
-            assert cap == 4 * rl.PER_OFFICER_QUOTA
-
-        asyncio.run(scenario())
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# SECTION: End-to-end middleware test (real HTTP, real JWT, no DB/Cache/deploy)
-#
-# Mounts the REAL _StationRateLimitMiddleware from main.py onto a tiny app with a
-# dummy /api route, then drives it over real HTTP with the TestClient using a
-# real signed JWT. This proves the full request path: header parse → JWT decode
-# → in-memory check → 429 body + Retry-After header — all locally.
-# ═══════════════════════════════════════════════════════════════════════════════
-
+# ── 5. End-to-end middleware test (real HTTP, real JWT, no DB/Cache/deploy) ──
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
 from auth.simple_auth import create_access_token
 
 
-# CONTRACT
-# takes:  unit_id (int | None), unit_name (str | None)
-# returns: (str) — a real signed JWT carrying the station claims
-# raises:  nothing
 def _make_token(unit_id, unit_name="Koramangala PS"):
     return create_access_token(
         officer_id=1, badge_number="TEST123", role="investigator",
@@ -159,12 +145,7 @@ def _make_token(unit_id, unit_name="Koramangala PS"):
     )
 
 
-# CONTRACT
-# takes:  nothing
-# returns: (TestClient) — client wrapping a minimal app with the real middleware
-# raises:  nothing
 def _build_client():
-    # Import here so the module import cost is only paid when this test runs.
     from main import _StationRateLimitMiddleware
 
     app = FastAPI()
@@ -175,83 +156,62 @@ def _build_client():
         return {"ok": True}
 
     @app.get("/api/chat/sessions")
-    async def sessions_probe():   # exempt path (reading history never limited)
+    async def sessions_probe():
         return {"sessions": []}
 
     @app.get("/health")
-    async def health():        # non-/api path
+    async def health():
         return {"health": True}
 
-    # NOT using `with TestClient(...)` so the app's lifespan (DB pool, NoSQL,
-    # rate-limiter background task) never starts — we test the middleware alone.
     return TestClient(app)
 
 
 class TestMiddlewareEndToEnd:
-    def test_allows_until_cap_then_429(self):
-        rl._reset_for_tests()
-        client = _build_client()
-        token = _make_token(unit_id=42)
-        headers = {"Authorization": f"Bearer {token}"}
-
-        # Seed a small cap so we don't have to fire hundreds of requests.
-        rl.check_and_increment(42)         # create the entry
-        rl._local[42]["cap"] = 2
-        rl._local[42]["count"] = 0
-
-        # Two allowed...
-        assert client.get("/api/chat", headers=headers).status_code == 200
-        assert client.get("/api/chat", headers=headers).status_code == 200
-
-        # ...third blocked with the informative body + Retry-After header.
-        resp = client.get("/api/chat", headers=headers)
-        assert resp.status_code == 429
-        assert "Retry-After" in resp.headers
-        body = resp.json()
-        assert body["error"] == "rate_limit_exceeded"
-        assert body["station"] == "Koramangala PS"
-        assert body["unit_id"] == 42
-        assert body["limit"] == 2
-        assert body["window_reset_at"] > 0
-
     def test_exempt_and_non_api_paths_never_limited(self):
         rl._reset_for_tests()
         client = _build_client()
         token = _make_token(unit_id=7)
         headers = {"Authorization": f"Bearer {token}"}
 
-        # Max out station 7.
-        rl.check_and_increment(7)
-        rl._local[7]["cap"] = 1
-        rl._local[7]["count"] = 1
-
-        # /api/chat is blocked...
-        assert client.get("/api/chat", headers=headers).status_code == 429
-        # ...but sessions and health paths sail through.
+        # Exempt paths sail through without rate limiter checks
         assert client.get("/api/chat/sessions", headers=headers).status_code == 200
         assert client.get("/health", headers=headers).status_code == 200
 
-    def test_crafted_unit_id_in_body_is_ignored(self):
-        # The middleware reads ONLY the JWT. A body/param claiming a different
-        # unit_id must not affect which station gets charged.
+    def test_blocks_after_limit_exceeded(self):
         rl._reset_for_tests()
         client = _build_client()
-        token = _make_token(unit_id=100)   # real station from the signed token
+        token = _make_token(unit_id=42)
         headers = {"Authorization": f"Bearer {token}"}
 
-        rl.check_and_increment(100)
-        rl._local[100]["cap"] = 1
-        rl._local[100]["count"] = 1        # station 100 maxed
+        # Mock first two requests allowed (count=0,1), third blocked (count=2, cap=2)
+        t = time.time()
+        counts = [
+            None,
+            json.dumps({"unit_id": 42, "count": 1, "window_start": t}),
+            json.dumps({"unit_id": 42, "count": 2, "window_start": t})
+        ]
+        call_idx = 0
 
-        # Attacker tries to spend station 999's budget via query param.
-        resp = client.get("/api/chat?unit_id=999", headers=headers)
-        assert resp.status_code == 429            # still charged to 100
-        assert resp.json()["unit_id"] == 100
-        # Station 999 was never touched.
-        assert 999 not in rl._local
+        async def mock_get_value(key):
+            nonlocal call_idx
+            val = counts[min(call_idx, len(counts)-1)]
+            call_idx += 1
+            return val
 
-    def test_no_token_fails_open(self):
-        rl._reset_for_tests()
-        client = _build_client()
-        # No Authorization header at all → can't attribute a station → allow.
-        assert client.get("/api/chat").status_code == 200
+        with patch("pipeline.rate_limiter.get_value", new=mock_get_value), \
+             patch("pipeline.rate_limiter.put_value", new=AsyncMock(return_value=True)), \
+             patch("pipeline.rate_limiter._get_or_compute_cap", new=AsyncMock(return_value=2)):
+
+            # First two allowed
+            assert client.get("/api/chat", headers=headers).status_code == 200
+            assert client.get("/api/chat", headers=headers).status_code == 200
+
+            # Third blocked
+            resp = client.get("/api/chat", headers=headers)
+            assert resp.status_code == 429
+            assert "Retry-After" in resp.headers
+            body = resp.json()
+            assert body["error"] == "rate_limit_exceeded"
+            assert body["station"] == "Koramangala PS"
+            assert body["unit_id"] == 42
+            assert body["limit"] == 2

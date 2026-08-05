@@ -298,7 +298,7 @@ class _StationRateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         unit_id, unit_name = _station_from_request(request)
-        result = check_and_increment(unit_id)
+        result = await check_and_increment(unit_id)
         if not result.allowed:
             body = {
                 "error": "rate_limit_exceeded",
