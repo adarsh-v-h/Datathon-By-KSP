@@ -49,7 +49,7 @@ describe('analyzeReport', () => {
     vi.restoreAllMocks()
   })
 
-  it('sends the base64-encoded file, session id, and prompt to the backend', async () => {
+  it('sends the FormData with file, session id, and prompt to the backend', async () => {
     global.fetch.mockResolvedValue({
       ok: true,
       status: 200,
@@ -70,13 +70,10 @@ describe('analyzeReport', () => {
     expect(options.method).toBe('POST')
     expect(options.headers.Authorization).toBe('Bearer test-jwt-token')
 
-    const body = JSON.parse(options.body)
-    expect(body.session_id).toBe('sess-123')
-    expect(body.prompt).toBe('focus on repeat offenders')
-    expect(body.file_name).toBe('notes.txt')
-    // data_base64 must be the BARE base64 payload — no "data:...;base64," prefix.
-    expect(body.data_base64).not.toMatch(/^data:/)
-    expect(body.data_base64.length).toBeGreaterThan(0)
+    expect(options.body).toBeInstanceOf(FormData)
+    expect(options.body.get('session_id')).toBe('sess-123')
+    expect(options.body.get('prompt')).toBe('focus on repeat offenders')
+    expect(options.body.get('file')).toBe(file)
 
     expect(result.answer_text).toBe('Analysis complete.')
   })

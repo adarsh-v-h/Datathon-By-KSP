@@ -1,0 +1,10 @@
+{
+	"name": "pdf_exporter",
+	"version": "1.0.0",
+	"main": "index.js",
+	"author": "snapouting@gmail.com",
+	"dependencies": {
+		"pdfkit": "^0.19.1",
+		"zcatalyst-sdk-node": "latest"
+	}
+}

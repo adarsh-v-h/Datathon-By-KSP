@@ -11,7 +11,7 @@ returned {nodes, edges} with vis-network. Shows loading / empty / error states.
 The network instance is destroyed on unmount to avoid leaking canvas/listeners.
 */
 import { useEffect, useRef, useState } from 'react'
-import { Network } from 'vis-network/standalone'
+import { Network, DataSet } from 'vis-network/standalone'
 import { getToken } from '../api/auth.js'
 import { API_BASE } from '../config.js'
 
@@ -32,16 +32,22 @@ export default function NetworkGraph({ firId, accusedId, onClose }) {
   useEffect(() => {
     let networkInstance = null
     let cancelled = false
+    let reader = null
 
-    async function load() {
+    const nodesDataSet = new DataSet([])
+    const edgesDataSet = new DataSet([])
+
+    async function streamGraph() {
       setLoading(true)
       setError(null)
       try {
-        const path = firId
-          ? `${API_BASE}/api/graph/fir/${firId}`
-          : `${API_BASE}/api/graph/accused/${accusedId}`
-        const res = await fetch(path, {
-          headers: { Authorization: `Bearer ${getToken()}` },
+        const token = getToken()
+        const streamPath = firId
+          ? `${API_BASE}/api/graph/fir/${firId}/stream?token=${encodeURIComponent(token)}`
+          : `${API_BASE}/api/graph/accused/${accusedId}/stream?token=${encodeURIComponent(token)}`
+
+        const res = await fetch(streamPath, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
         })
 
         if (!res.ok) {
@@ -52,30 +58,10 @@ export default function NetworkGraph({ firId, accusedId, onClose }) {
           return
         }
 
-        const data = await res.json()
-        if (cancelled) return
-
-        if (!data.nodes || data.nodes.length === 0) {
-          setError('No network connections found for this record.')
-          setLoading(false)
-          return
-        }
-
-        // ponytail: single-pass node normalization, ceiling: <300 nodes, upgrade: use a dedicated mapper if graph schema grows.
-        const nodes = data.nodes.map((n) => {
-          const type = n.group || n.type
-          const colorKey = type === 'case' ? 'fir' : type
-          return {
-            ...n,
-            color: GROUP_COLORS[colorKey] || GROUP_COLORS.fir,
-          }
-        })
-
-        // vis-network mutates the data objects; pass plain arrays (the
-        // standalone build accepts arrays directly without DataSet).
+        // Initialize vis-network with DataSets ONCE
         networkInstance = new Network(
           containerRef.current,
-          { nodes, edges: data.edges || [] },
+          { nodes: nodesDataSet, edges: edgesDataSet },
           {
             nodes: { shape: 'dot', size: 16, font: { size: 13, color: '#2b2b2b' } },
             edges: {
@@ -89,9 +75,83 @@ export default function NetworkGraph({ firId, accusedId, onClose }) {
               barnesHut: { gravitationalConstant: -3000, springLength: 120 },
             },
             interaction: { hover: true, tooltipDelay: 120 },
-          },
+          }
         )
-        setLoading(false)
+
+        reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let hasReceivedNodes = false
+
+        while (!cancelled) {
+          const { done, value } = await reader.read()
+          if (done) break
+
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split('\n\n')
+          buffer = lines.pop() || ''
+
+          for (const chunk of lines) {
+            const trimmed = chunk.trim()
+            if (!trimmed.startsWith('data:')) continue
+            const dataStr = trimmed.slice(5).trim()
+            if (dataStr === '[DONE]') break
+
+            try {
+              const payload = JSON.parse(dataStr)
+              if (payload.nodes && payload.nodes.length > 0) {
+                const normNodes = payload.nodes.map((n) => {
+                  const type = n.group || n.type
+                  const isCoreCase = firId && n.id === `case_${firId}`
+                  const isCoreAccused = accusedId && n.id === `accused_${accusedId}`
+                  
+                  let nodeColor = GROUP_COLORS[type === 'case' ? 'fir' : type] || GROUP_COLORS.fir
+                  let nodeSize = 16
+                  let fontConfig = { size: 13, color: '#2b2b2b' }
+                  let borderConfig = {}
+
+                  if (isCoreCase) {
+                    nodeColor = '#000000' // Pitch Black for Core Case
+                    nodeSize = 24
+                    fontConfig = { size: 15, color: '#000000', bold: '700' }
+                    borderConfig = { borderWidth: 3, color: { border: '#1a1a1a', background: '#000000', highlight: { background: '#111111', border: '#000000' } } }
+                  } else if (isCoreAccused) {
+                    nodeColor = '#cc785c'
+                    nodeSize = 22
+                    fontConfig = { size: 15, color: '#cc785c', bold: '700' }
+                  } else if (type === 'case') {
+                    nodeColor = '#595959' // Charcoal for secondary cases
+                  }
+
+                  return {
+                    ...n,
+                    size: nodeSize,
+                    font: fontConfig,
+                    color: typeof nodeColor === 'string' ? { background: nodeColor, border: nodeColor } : nodeColor,
+                    ...borderConfig,
+                  }
+                })
+                nodesDataSet.update(normNodes)
+                hasReceivedNodes = true
+              }
+              if (payload.edges && payload.edges.length > 0) {
+                edgesDataSet.update(payload.edges)
+              }
+              if (hasReceivedNodes) {
+                setLoading(false)
+              }
+            } catch (err) {
+              console.warn('Failed to parse graph SSE frame:', err)
+            }
+          }
+        }
+
+        if (!cancelled) {
+          if (!hasReceivedNodes && nodesDataSet.length === 0) {
+            setError('No network connections found for this record.')
+          }
+          setLoading(false)
+        }
       } catch (e) {
         if (!cancelled) {
           setError('Failed to load network graph.')
@@ -100,9 +160,10 @@ export default function NetworkGraph({ firId, accusedId, onClose }) {
       }
     }
 
-    load()
+    streamGraph()
     return () => {
       cancelled = true
+      if (reader) reader.cancel().catch(() => {})
       if (networkInstance) networkInstance.destroy()
     }
   }, [firId, accusedId])

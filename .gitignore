@@ -22,6 +22,12 @@ venv/
 backend/rag_export/
 backend/rag_consolidated/
 rag_export/
+# Local knowledge store — ALL documents live in Zoho NoSQL, never on disk
+backend/data/
+# Generated KB docs for manual upload to Zoho Catalyst — not for git
+backend/rag_kb_docs/
+# Developer tools — perf profiling, benchmarks, results they emit
+devtools/
 .codex
 .agents
 .hypothesis

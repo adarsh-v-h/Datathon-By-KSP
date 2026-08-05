@@ -22,15 +22,19 @@ function getMediaType(url, mediaType) {
 
 function MediaCard({ attachment }) {
   const [lightboxUrl, setLightboxUrl] = useState(null)
+  const [docModalText, setDocModalText] = useState(null)
+
   const type = getMediaType(attachment.url, attachment.media_type)
+  const downloadUrl = attachment.download_url || attachment.url
+  const fileName = attachment.file_name || attachment.description || 'evidence_file'
 
   if (type === 'unavailable') {
-    const fileName = attachment.url?.split('file=')[1] || 'Unknown file'
+    const displayFileName = attachment.file_name || attachment.url?.split('file=')[1] || 'Unknown file'
     return (
       <div className="media-placeholder-card">
         <span className="media-placeholder-icon">{MEDIA_TYPE_ICONS[attachment.media_type] || '📎'}</span>
         <div className="media-placeholder-info">
-          <span className="media-placeholder-name">{fileName}</span>
+          <span className="media-placeholder-name">{displayFileName}</span>
           <span className="media-placeholder-text">Preview unavailable</span>
         </div>
       </div>
@@ -40,16 +44,43 @@ function MediaCard({ attachment }) {
   if (type === 'image') {
     return (
       <>
-        <img
-          src={attachment.url}
-          alt={attachment.description || 'Evidence image'}
-          className="media-thumb"
-          onClick={() => setLightboxUrl(attachment.url)}
-        />
+        <div className="media-image-card">
+          <img
+            src={attachment.url}
+            alt={attachment.description || 'Evidence image'}
+            className="media-thumb"
+            onClick={() => setLightboxUrl(attachment.url)}
+          />
+          <div className="media-card-actions">
+            <button
+              className="media-action-btn"
+              title="Expand image preview"
+              onClick={() => setLightboxUrl(attachment.url)}
+            >
+              🔍 View
+            </button>
+            <a
+              href={downloadUrl}
+              download={fileName}
+              className="media-action-btn media-download-btn"
+              title="Download evidence image"
+            >
+              ⬇️ Download
+            </a>
+          </div>
+        </div>
         {lightboxUrl && (
           <div className="lightbox-overlay" onClick={() => setLightboxUrl(null)}>
-            <button className="lightbox-close" onClick={() => setLightboxUrl(null)}>✕</button>
-            <img src={lightboxUrl} alt="Full size" className="lightbox-image" />
+            <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
+              <button className="lightbox-close" onClick={() => setLightboxUrl(null)}>✕</button>
+              <img src={lightboxUrl} alt="Full size evidence" className="lightbox-image" />
+              <div className="lightbox-footer">
+                <span className="lightbox-title">{attachment.description || fileName}</span>
+                <a href={downloadUrl} download={fileName} className="lightbox-download-link">
+                  ⬇️ Download Original Image
+                </a>
+              </div>
+            </div>
           </div>
         )}
       </>
@@ -59,12 +90,22 @@ function MediaCard({ attachment }) {
   if (type === 'audio') {
     return (
       <div className="media-audio-card">
-        <span className="media-audio-icon">🎵</span>
+        <div className="media-audio-header">
+          <span className="media-audio-icon">🎵</span>
+          <span className="media-audio-label">{attachment.description || fileName}</span>
+        </div>
         <div className="media-audio-content">
-          <span className="media-audio-label">{attachment.description || 'Audio file'}</span>
           <audio controls src={attachment.url} className="media-audio-player">
             Your browser does not support audio playback.
           </audio>
+          <a
+            href={downloadUrl}
+            download={fileName}
+            className="media-action-btn media-download-btn"
+            title="Download evidence audio clip"
+          >
+            ⬇️ Download Audio
+          </a>
         </div>
       </div>
     )
@@ -76,23 +117,74 @@ function MediaCard({ attachment }) {
         <video controls src={attachment.url} className="media-video-player">
           Your browser does not support video playback.
         </video>
-        {attachment.description && (
-          <span className="media-video-label">{attachment.description}</span>
-        )}
+        <div className="media-video-footer">
+          <span className="media-video-label">{attachment.description || fileName}</span>
+          <a
+            href={downloadUrl}
+            download={fileName}
+            className="media-action-btn media-download-btn"
+            title="Download video footage"
+          >
+            ⬇️ Download Video
+          </a>
+        </div>
       </div>
     )
   }
 
   return (
-    <a
-      href={attachment.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="media-doc-link"
-    >
-      <span className="media-doc-icon">📄</span>
-      <span className="media-doc-text">{attachment.description || 'View document'}</span>
-    </a>
+    <>
+      <div className="media-doc-card">
+        <div className="media-doc-header">
+          <span className="media-doc-icon">📄</span>
+          <div className="media-doc-info">
+            <span className="media-doc-name">{fileName}</span>
+            <span className="media-doc-desc">{attachment.description || 'Case Document'}</span>
+          </div>
+        </div>
+        <div className="media-card-actions">
+          <button
+            className="media-action-btn"
+            title="Preview document"
+            onClick={async () => {
+              try {
+                const res = await fetch(attachment.url)
+                const text = await res.text()
+                setDocModalText(text)
+              } catch {
+                setDocModalText(`Document File: ${fileName}\nSource: Stratus Object Storage\nURL: ${attachment.url}`)
+              }
+            }}
+          >
+            👁️ Preview
+          </button>
+          <a
+            href={downloadUrl}
+            download={fileName}
+            className="media-action-btn media-download-btn"
+            title="Download evidence document"
+          >
+            ⬇️ Download Document
+          </a>
+        </div>
+      </div>
+      {docModalText !== null && (
+        <div className="lightbox-overlay" onClick={() => setDocModalText(null)}>
+          <div className="lightbox-content doc-modal-content" onClick={(e) => e.stopPropagation()}>
+            <button className="lightbox-close" onClick={() => setDocModalText(null)}>✕</button>
+            <div className="doc-modal-header">
+              <h3>📄 {fileName}</h3>
+            </div>
+            <pre className="doc-modal-text">{docModalText}</pre>
+            <div className="lightbox-footer">
+              <a href={downloadUrl} download={fileName} className="lightbox-download-link">
+                ⬇️ Download Document File
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   )
 }
 

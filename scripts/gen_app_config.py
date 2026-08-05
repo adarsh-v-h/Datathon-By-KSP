@@ -63,9 +63,15 @@ _OPTIONAL_ENV_VAR_SOURCES = {
     "ZIA_TRANSLATE_URL": "ZIA_TRANSLATE_URL",
     "STRATUS_BASE_URL": "STRATUS_BASE_URL",
     "SMARTBROWZ_URL": "SMARTBROWZ_URL",
+    "KB_DOCUMENT_IDS": "KB_DOCUMENT_IDS",
+    "APP_ENV": "APP_ENV",
+    "ALLOWED_ORIGINS": "ALLOWED_ORIGINS",
     "CACHE_BASE_URL": "CACHE_BASE_URL",
     "CACHE_SEGMENT_ID": "CACHE_SEGMENT_ID",
     "MODEL_VISION": "MODEL_VISION",
+    "TTS_GRPC_PORT": "TTS_GRPC_PORT",
+    "STT_GRPC_PORT": "STT_GRPC_PORT",
+    "TTT_GRPC_PORT": "TTT_GRPC_PORT",
     "KSP_CATALYST_PROJECT_ID": "CATALYST_PROJECT_ID",
     "KSP_CATALYST_BASE_URL": "CATALYST_BASE_URL",
     # OAuth refresh credentials so the deployed backend can auto-refresh its
@@ -115,7 +121,7 @@ def main() -> None:
         config = json.load(fh)
 
     env_variables = {
-        "APP_ENV": os.getenv("APP_ENV_OVERRIDE", "production"),
+        "APP_ENV": env.get("APP_ENV") or os.getenv("APP_ENV_OVERRIDE", "production"),
         "ALLOWED_ORIGINS": os.getenv("ALLOWED_ORIGINS_OVERRIDE", _DEFAULT_ALLOWED_ORIGINS),
     }
 

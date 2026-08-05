@@ -1,0 +1,10 @@
+{
+	"name": "analytics_builder",
+	"version": "1.0.0",
+	"main": "index.js",
+	"author": "snapouting@gmail.com",
+	"dependencies": {
+		"mysql2": "^3.23.2",
+		"zcatalyst-sdk-node": "^3.4.0"
+	}
+}

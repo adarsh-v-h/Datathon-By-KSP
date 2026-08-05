@@ -154,8 +154,8 @@ const _audioCache = new Map()
  * @param {'en'|'kn'} language
  * @returns {Promise<boolean>}
  */
-export async function speakText(text, language = 'en') {
-  const cacheKey = `${language}:${text}`
+export async function speakText(text, language = 'en', textId = null) {
+  const cacheKey = `${language}:${textId || text}`
   if (_audioCache.has(cacheKey)) {
     try {
       const url = _audioCache.get(cacheKey)
@@ -169,13 +169,20 @@ export async function speakText(text, language = 'en') {
 
   const token = getToken()
   try {
+    const payload = {}
+    if (textId && Number.isFinite(Number(textId))) {
+      payload.text_id = Number(textId)
+    } else if (text) {
+      payload.text = text
+    }
+
     const res = await fetch(`${API_BASE}/api/voice/speak`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ text, language }),
+      body: JSON.stringify(payload),
     })
     if (!res.ok) return false
 

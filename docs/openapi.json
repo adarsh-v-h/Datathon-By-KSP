@@ -1,0 +1,2816 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "KSP Crime Intelligence API",
+    "version": "0.4.0-step4"
+  },
+  "paths": {
+    "/api/auth/login": {
+      "post": {
+        "summary": "Login Route",
+        "description": "Validate credentials and issue a JWT.\n\nRate limited per (Client IP + Badge Number) via Catalyst Cache segment.\nRequires reCAPTCHA token after 3 failed attempts; hard lockout after 10.",
+        "operationId": "login_route_api_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Logout Route",
+        "operationId": "logout_route_api_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Logout Route Api Auth Logout Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/graph/fir/{fir_id}": {
+      "get": {
+        "summary": "Graph By Fir",
+        "description": "Return a vis.js-compatible network graph centered on a FIR.\n\nNo ownership check: FIR/accused data is station-scoped, not officer-scoped \u2014 \nany authenticated officer may view any case's network (unlike chat sessions,\nwhich are officer-owned). The `get_current_officer` auth gate is sufficient.\n\nAlways HTTP 200 with `{\"nodes\": [...], \"edges\": [...]}` \u2014  the builder returns\nan empty graph on error rather than raising, so this never 500s.",
+        "operationId": "graph_by_fir_api_graph_fir__fir_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "fir_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Fir Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Graph By Fir Api Graph Fir  Fir Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/graph/fir/{fir_id}/stream": {
+      "get": {
+        "summary": "Graph By Fir Stream",
+        "description": "Stream vis.js-compatible network graph chunks incrementally via SSE.",
+        "operationId": "graph_by_fir_stream_api_graph_fir__fir_id__stream_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "fir_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Fir Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/graph/accused/{accused_id}": {
+      "get": {
+        "summary": "Graph By Accused",
+        "description": "Return a vis.js-compatible network graph centered on an accused person.\nSame station-scoped authorization model as `graph_by_fir`. Always HTTP 200.",
+        "operationId": "graph_by_accused_api_graph_accused__accused_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accused_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Accused Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Graph By Accused Api Graph Accused  Accused Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/graph/accused/{accused_id}/stream": {
+      "get": {
+        "summary": "Graph By Accused Stream",
+        "description": "Stream vis.js-compatible network graph chunks incrementally via SSE for an accused.",
+        "operationId": "graph_by_accused_stream_api_graph_accused__accused_id__stream_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accused_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Accused Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions": {
+      "get": {
+        "summary": "List Chat Sessions",
+        "description": "List all chat sessions for the authenticated officer, ordered by\nupdated_at descending (most recent first).\n\nStep 4: now reads from MySQL (chat_sessions) instead of NoSQL. Authentication\n(401) is enforced by `get_current_officer`. `get_sessions_for_officer` never\nraises \u2014\u009d it returns [] on any DB error \u2014\u009d so this endpoint always returns\nHTTP 200 with whatever sessions are available.",
+        "operationId": "list_chat_sessions_api_chat_sessions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Create Chat Session",
+        "description": "Create a new chat session for the authenticated officer and return its\nmetadata with HTTP 201.\n\nAuthentication (401) is enforced by `get_current_officer`. The new session\nis persisted via `create_session`, which writes the in-memory fallback\nfirst and then attempts the NoSQL POST \u2014\u009d it never raises, so this endpoint\nalways succeeds once the officer is authenticated.\n\nThe session is persisted to BOTH stores: NoSQL session_metadata (the\nsidebar's source of truth) AND MySQL chat_sessions. The MySQL row is\nrequired because ownership checks (verify_session_owner) read from MySQL;\nwithout it, a freshly created but still-empty session would 404 on\nGET /api/chat/sessions/{id}/messages.\n\nThe stored document uses `id` as the session_id key; we map it to\n`session_id` in the response.",
+        "operationId": "create_chat_session_api_chat_sessions_post",
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMetadata"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/chat/sessions/{session_id}/messages": {
+      "get": {
+        "summary": "Get Session Messages",
+        "description": "Load all messages for a session (Step 4: now backed by MySQL + NoSQL).\n\nAuthentication (401) is enforced by `get_current_officer`. Ownership is\nverified against chat_sessions.officer_id: officers can only read their own\nsessions, and a mismatch (or missing session) returns 404 so we never reveal\nthat another officer's session exists.\n\nMessages are returned oldest-first, ready for direct frontend consumption.\nRich data (table_data, media_attachments) is hydrated from NoSQL for\nassistant messages that carry it.",
+        "operationId": "get_session_messages_api_chat_sessions__session_id__messages_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "summary": "Head Session Messages",
+        "description": "Probe chat session messages metadata (HEAD method).\nReturns X-Total-Count and Content-Type headers without transferring message JSON payload.",
+        "operationId": "head_session_messages_api_chat_sessions__session_id__messages_head",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}": {
+      "patch": {
+        "summary": "Patch Chat Session",
+        "description": "Partially update a chat session's title or active status (PATCH method).\nEnforces BOLA/IDOR ownership checks \u2014 returns 404 if not found or not owned.",
+        "operationId": "patch_chat_session_api_chat_sessions__session_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionPatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Chat Session",
+        "description": "Soft-delete / deactivate a chat session (DELETE method).\nEnforces BOLA/IDOR ownership checks \u2014 returns 404 if not found or not owned.",
+        "operationId": "delete_chat_session_api_chat_sessions__session_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "options": {
+        "summary": "Options Chat Session",
+        "description": "Return HTTP communication capabilities for a specific chat session resource (OPTIONS method).\nSets Allow header to specify permitted REST methods.",
+        "operationId": "options_chat_session_api_chat_sessions__session_id__options",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/query": {
+      "query": {
+        "summary": "Chat Query",
+        "description": "Execute a safe, read-only query using the IETF QUERY method with a JSON request payload body.\nGuarantees Safe and Idempotent HTTP semantics.",
+        "operationId": "chat_query_api_chat_query_query",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/messages/{message_id}/evidence-trail": {
+      "get": {
+        "summary": "Message Evidence Trail",
+        "description": "Ownership-scoped read of the evidence trail for a specific message.\nReturns 404 whether the message doesn't exist, belongs to another\nofficer's session, or has no trail row (DIRECT-path answers).",
+        "operationId": "message_evidence_trail_api_chat_messages__message_id__evidence_trail_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Message Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat": {
+      "post": {
+        "summary": "Chat",
+        "description": "Run the user's question through the full NL2SQL pipeline.\nAlways returns HTTP 200 \u2014\u009d pipeline failures are surfaced via the `error`\nfield on the response.",
+        "operationId": "chat_api_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/chat/stream": {
+      "get": {
+        "summary": "Chat Stream",
+        "description": "Server-Sent Events stream.\n\nCatalyst QuickML doesn't support true LLM streaming (one POST returns the\nfull response), so we simulate streaming by:\n  1. Emitting `status` events while the pipeline runs\n  2. Running the pipeline (DB + 2 LLM calls \u2014\u009d typically 60-120 seconds)\n  3. Splitting the answer into whitespace-delimited tokens and yielding\n     each one as a `token` event with a small inter-token delay\n\nEvent shapes:\n  {\"type\":\"status\",\"content\":\"...\"}\n  {\"type\":\"token\",\"content\":\"...\"}\n  {\"type\":\"table\",\"data\":[...]}\n  {\"type\":\"media\",\"attachments\":[...]}\n  {\"type\":\"graph_available\"}\n  {\"type\":\"suggested_follow_ups\",\"items\":[...]}\n  {\"type\":\"sql\",\"content\":\"...\"}\n  {\"type\":\"error\",\"message\":\"...\"}\n  {\"type\":\"done\"}",
+        "operationId": "chat_stream_api_chat_stream_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "question",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "title": "Question"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/export": {
+      "post": {
+        "summary": "Export Session Pdf",
+        "description": "Export a chat session. Default format is PDF.\nPass ?format=html for the legacy HTML export.",
+        "operationId": "export_session_pdf_api_chat_sessions__session_id__export_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(pdf|html)$",
+              "default": "pdf",
+              "title": "Format"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "summary": "Head Export Session Pdf",
+        "description": "Probe PDF/HTML export metadata (HEAD method).\nEnforces ownership and message validation, returning headers without rendering full PDF.",
+        "operationId": "head_export_session_pdf_api_chat_sessions__session_id__export_head",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(pdf|html)$",
+              "default": "pdf",
+              "title": "Format"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "options": {
+        "summary": "Options Export Session Pdf",
+        "description": "Return allowed HTTP methods and capabilities for chat session export (OPTIONS method).",
+        "operationId": "options_export_session_pdf_api_chat_sessions__session_id__export_options",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/analyze": {
+      "post": {
+        "summary": "Analyze Report",
+        "operationId": "analyze_report_api_reports_analyze_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_analyze_report_api_reports_analyze_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportAnalysisResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/voice/transcribe": {
+      "post": {
+        "summary": "Transcribe",
+        "description": "Transcribe a recorded audio blob via Zia STT. When `language == \"kn\"` the\ntranscript is also translated to English (the NL2SQL pipeline works in\nEnglish). Returns {transcript, translated}.",
+        "operationId": "transcribe_api_voice_transcribe_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_transcribe_api_voice_transcribe_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscribeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/voice/speak": {
+      "post": {
+        "summary": "Speak",
+        "description": "Synthesize `text` or `text_id` to speech via Zia Voice Service and return audio bytes (audio/wav).",
+        "operationId": "speak_api_voice_speak_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeakRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/audit-log": {
+      "get": {
+        "summary": "Get Audit Log",
+        "description": "Supervisor-only. Returns the most recent audit log entries.",
+        "operationId": "get_audit_log_api_audit_log_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/trends/monthly": {
+      "get": {
+        "summary": "Trends Monthly",
+        "operationId": "trends_monthly_api_analytics_trends_monthly_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "months_back",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 60,
+              "minimum": 1,
+              "default": 12,
+              "title": "Months Back"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/trends/crime-type": {
+      "get": {
+        "summary": "Trends Crime Type",
+        "operationId": "trends_crime_type_api_analytics_trends_crime_type_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/trends/stations": {
+      "get": {
+        "summary": "Trends Stations",
+        "operationId": "trends_stations_api_analytics_trends_stations_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/trends/station/{unit_id}/breakdown": {
+      "get": {
+        "summary": "Station Breakdown",
+        "operationId": "station_breakdown_api_analytics_trends_station__unit_id__breakdown_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "unit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Unit Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/status-breakdown": {
+      "get": {
+        "summary": "Status Breakdown",
+        "operationId": "status_breakdown_api_analytics_status_breakdown_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/mo-clusters": {
+      "get": {
+        "summary": "Mo Clusters",
+        "operationId": "mo_clusters_api_analytics_mo_clusters_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "min_occurrences",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 2,
+              "title": "Min Occurrences"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/seasonal": {
+      "get": {
+        "summary": "Seasonal Pattern",
+        "operationId": "seasonal_pattern_api_analytics_seasonal_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/demographics/accused-age": {
+      "get": {
+        "summary": "Demographics Accused Age",
+        "description": "Accused persons bucketed by age group.",
+        "operationId": "demographics_accused_age_api_analytics_demographics_accused_age_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/demographics/crime-by-gender": {
+      "get": {
+        "summary": "Demographics Crime By Gender",
+        "description": "Crime type breakdown by accused gender.",
+        "operationId": "demographics_crime_by_gender_api_analytics_demographics_crime_by_gender_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/demographics/victim-profile": {
+      "get": {
+        "summary": "Demographics Victim Profile",
+        "description": "Victim age/gender breakdown per crime type.",
+        "operationId": "demographics_victim_profile_api_analytics_demographics_victim_profile_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/demographics/crime-by-occupation": {
+      "get": {
+        "summary": "Demographics Crime By Occupation",
+        "description": "Top occupations in complainant data.",
+        "operationId": "demographics_crime_by_occupation_api_analytics_demographics_crime_by_occupation_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/demographics/risk-profile": {
+      "get": {
+        "summary": "Demographics Risk Profile",
+        "description": "Cross-tabulation: crime type \u00d7 age group \u00d7 gender for accused.",
+        "operationId": "demographics_risk_profile_api_analytics_demographics_risk_profile_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/forecasting/summary": {
+      "get": {
+        "summary": "Forecasting Summary",
+        "description": "Combined early warning dashboard.",
+        "operationId": "forecasting_summary_api_analytics_forecasting_summary_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/analytics/forecasting/hotspots": {
+      "get": {
+        "summary": "Forecasting Hotspots",
+        "operationId": "forecasting_hotspots_api_analytics_forecasting_hotspots_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "threshold",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 500.0,
+              "minimum": 10.0,
+              "default": 50.0,
+              "title": "Threshold"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/forecasting/repeat-crimes": {
+      "get": {
+        "summary": "Forecasting Repeat Crimes",
+        "operationId": "forecasting_repeat_crimes_api_analytics_forecasting_repeat_crimes_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 7,
+              "default": 90,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "min_count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 2,
+              "default": 3,
+              "title": "Min Count"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analytics/forecasting/gang-activity": {
+      "get": {
+        "summary": "Forecasting Gang Activity",
+        "operationId": "forecasting_gang_activity_api_analytics_forecasting_gang_activity_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/internal/analytics/cache": {
+      "purge": {
+        "summary": "Purge Analytics Cache",
+        "description": "Explicitly invalidate/flush pre-computed Catalyst Cache segments (PURGE method).",
+        "operationId": "purge_analytics_cache_internal_analytics_cache_purge",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/decision-support/similar-cases/{case_id}": {
+      "get": {
+        "summary": "Similar Cases",
+        "description": "Returns cases similar to `case_id`, each with match_reasons so the\nofficer sees exactly why it surfaced \u2014 never an unexplained black box.",
+        "operationId": "similar_cases_api_decision_support_similar_cases__case_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 5,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/decision-support/timeline/{case_id}": {
+      "get": {
+        "summary": "Case Timeline",
+        "description": "Chronological event list for a case.",
+        "operationId": "case_timeline_api_decision_support_timeline__case_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Case Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/decision-support/summary/{case_id}": {
+      "get": {
+        "summary": "Case Summary",
+        "description": "LLM-generated investigative brief for a case.",
+        "operationId": "case_summary_api_decision_support_summary__case_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Case Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/profiling/risk/{accused_id}": {
+      "get": {
+        "summary": "Get Risk Score",
+        "operationId": "get_risk_score_api_profiling_risk__accused_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accused_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Accused Id"
+            }
+          },
+          {
+            "name": "force_recompute",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force Recompute"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/profiling/top-risk": {
+      "get": {
+        "summary": "Top Risk Offenders",
+        "description": "Highest-scored DISTINCT identities (grouped by name, since the same\nperson can have multiple AccusedMasterID rows across case appearances).\nPlaceholder/generic names (e.g. \"Suspect\") are excluded -- they represent\nmany unrelated unidentified people, not one real repeat offender, and\nwould otherwise show up as falsely high-risk.\n\nStation-scoped: results are filtered to the officer's accessible stations.",
+        "operationId": "top_risk_offenders_api_profiling_top_risk_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/profiling/recompute-all": {
+      "post": {
+        "summary": "Recompute All",
+        "operationId": "recompute_all_api_profiling_recompute_all_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/ticker": {
+      "get": {
+        "summary": "Get Station Ticker",
+        "description": "Return the pre-computed intelligence ticker sentence for this officer.\nThe text is role-scoped:\n  - investigator/analyst \u2192 most recent case at their station\n  - supervisor           \u2192 cross-sub-station open case summary\n  - policymaker          \u2192 statewide 30-day snapshot\nReturns {\"text\": null} if the cache is not yet built (server just started).",
+        "operationId": "get_station_ticker_api_ticker_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Get Station Ticker Api Ticker Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/media/preview/{stratus_file_id}": {
+      "get": {
+        "summary": "Preview Evidence Media",
+        "description": "Inline preview proxy for evidence media.\nStreams media content directly from Zoho Stratus behind officer authentication and station-scope authorization.\nRaw Stratus bucket URLs are NEVER exposed to the frontend client.",
+        "operationId": "preview_evidence_media_api_media_preview__stratus_file_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "stratus_file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stratus File Id"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "evidence_file.bin",
+              "title": "Filename"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "summary": "Head Evidence Media",
+        "description": "Probe evidence media metadata and existence (HEAD method).\nReturns Content-Type, Content-Length, and Content-Disposition headers without transferring binary payload.",
+        "operationId": "head_evidence_media_api_media_preview__stratus_file_id__head",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "stratus_file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stratus File Id"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "evidence_file.bin",
+              "title": "Filename"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "options": {
+        "summary": "Options Evidence Media",
+        "description": "Return allowed HTTP methods and capabilities for evidence media endpoints (OPTIONS method).",
+        "operationId": "options_evidence_media_api_media_preview__stratus_file_id__options",
+        "parameters": [
+          {
+            "name": "stratus_file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stratus File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/media/download/{stratus_file_id}": {
+      "get": {
+        "summary": "Download Evidence Media",
+        "description": "Download an evidence file stored in Zoho Catalyst Stratus Object Storage.\nSets Content-Disposition attachment header so the browser triggers a native download dialog.",
+        "operationId": "download_evidence_media_api_media_download__stratus_file_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "stratus_file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stratus File Id"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "evidence_file.bin",
+              "title": "Filename"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "summary": "Head Evidence Media",
+        "description": "Probe evidence media metadata and existence (HEAD method).\nReturns Content-Type, Content-Length, and Content-Disposition headers without transferring binary payload.",
+        "operationId": "head_evidence_media_api_media_download__stratus_file_id__head",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "stratus_file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stratus File Id"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "evidence_file.bin",
+              "title": "Filename"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "options": {
+        "summary": "Options Evidence Media",
+        "description": "Return allowed HTTP methods and capabilities for evidence media endpoints (OPTIONS method).",
+        "operationId": "options_evidence_media_api_media_download__stratus_file_id__options",
+        "parameters": [
+          {
+            "name": "stratus_file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Stratus File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health Check",
+        "description": "Checks:\n1. DB connectivity (use app.state.db_ok set during startup)\n2. LLM MODEL_SQL reachable (ping_model)\n3. LLM MODEL_ANSWER reachable (ping_model)\n\nReturns:\n{\n    \"status\": \"ok\" | \"degraded\",\n    \"db\": \"connected\" | \"error\",\n    \"llm_coder\": \"ok\" | \"error\",\n    \"llm_answer\": \"ok\" | \"error\",\n    \"env\": \"development\" | \"production\"\n}\n\nHTTP 200 always \u00e2\u20ac\u201d even if degraded.\nNever return 500 from health check.\nRun LLM pings in parallel using asyncio.gather.",
+        "operationId": "health_check_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "summary": "Head Health Check",
+        "description": "Lightweight health check probe (HEAD method).\nReturns health status headers without executing expensive LLM or DB network probes.",
+        "operationId": "head_health_check_health_head",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/warm": {
+      "post": {
+        "summary": "Warm Endpoint",
+        "description": "Lightweight endpoint to warm up LLM models and Zia voice/translation services.\nCan be called by external scheduler/cron or Catalyst Job Scheduling.",
+        "operationId": "warm_endpoint_internal_warm_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/ticker_build": {
+      "post": {
+        "summary": "Ticker Build Endpoint",
+        "description": "Trigger endpoint to rebuild and persist the intelligence ticker cache to Catalyst Cache.\nCalled every 2 hours by Zoho Catalyst Cron scheduler.",
+        "operationId": "ticker_build_endpoint_internal_ticker_build_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/analytics_build": {
+      "post": {
+        "summary": "Analytics Build Endpoint",
+        "description": "Trigger endpoint to rebuild and persist heavy trend analytics summaries to Catalyst Cache.\nCalled every 4 hours by Zoho Catalyst Cron scheduler.",
+        "operationId": "analytics_build_endpoint_internal_analytics_build_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Body_analyze_report_api_reports_analyze_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "title": "File"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "session_id"
+        ],
+        "title": "Body_analyze_report_api_reports_analyze_post"
+      },
+      "Body_transcribe_api_voice_transcribe_post": {
+        "properties": {
+          "audio": {
+            "type": "string",
+            "format": "binary",
+            "title": "Audio"
+          },
+          "language": {
+            "type": "string",
+            "title": "Language",
+            "default": "en"
+          }
+        },
+        "type": "object",
+        "required": [
+          "audio"
+        ],
+        "title": "Body_transcribe_api_voice_transcribe_post"
+      },
+      "ChatQueryRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "history_limit": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "History Limit",
+            "default": 10
+          }
+        },
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "ChatQueryRequest"
+      },
+      "ChatRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Session Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "session_id"
+        ],
+        "title": "ChatRequest"
+      },
+      "ChatResponse": {
+        "properties": {
+          "answer_text": {
+            "type": "string",
+            "title": "Answer Text"
+          },
+          "table_data": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Table Data"
+          },
+          "media_attachments": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Media Attachments"
+          },
+          "sql_generated": {
+            "type": "string",
+            "title": "Sql Generated"
+          },
+          "graph_available": {
+            "type": "boolean",
+            "title": "Graph Available"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "suggested_follow_ups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Suggested Follow Ups",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer_text",
+          "table_data",
+          "media_attachments",
+          "sql_generated",
+          "graph_available"
+        ],
+        "title": "ChatResponse"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LoginRequest": {
+        "properties": {
+          "badge_number": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Badge Number"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "recaptcha_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recaptcha Token",
+            "description": "Google reCAPTCHA token when required"
+          }
+        },
+        "type": "object",
+        "required": [
+          "badge_number",
+          "password"
+        ],
+        "title": "LoginRequest"
+      },
+      "LoginResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token"
+          },
+          "token_type": {
+            "type": "string",
+            "title": "Token Type",
+            "default": "bearer"
+          },
+          "officer": {
+            "$ref": "#/components/schemas/OfficerInfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token",
+          "officer"
+        ],
+        "title": "LoginResponse"
+      },
+      "Message": {
+        "properties": {
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "sql_generated": {
+            "type": "string",
+            "title": "Sql Generated",
+            "default": ""
+          },
+          "has_table": {
+            "type": "boolean",
+            "title": "Has Table",
+            "default": false
+          },
+          "has_media": {
+            "type": "boolean",
+            "title": "Has Media",
+            "default": false
+          },
+          "graph_available": {
+            "type": "boolean",
+            "title": "Graph Available",
+            "default": false
+          },
+          "table_data": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Table Data"
+          },
+          "media_attachments": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Media Attachments"
+          },
+          "suggested_follow_ups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Suggested Follow Ups"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message_id",
+          "role",
+          "content"
+        ],
+        "title": "Message"
+      },
+      "MessagesResponse": {
+        "properties": {
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": "array",
+            "title": "Messages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "title": "MessagesResponse"
+      },
+      "OfficerInfo": {
+        "properties": {
+          "officer_id": {
+            "type": "integer",
+            "title": "Officer Id"
+          },
+          "badge_number": {
+            "type": "string",
+            "title": "Badge Number"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "rank": {
+            "type": "string",
+            "title": "Rank"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "default": ""
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Id"
+          },
+          "unit_name": {
+            "type": "string",
+            "title": "Unit Name",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "officer_id",
+          "badge_number",
+          "full_name",
+          "rank"
+        ],
+        "title": "OfficerInfo"
+      },
+      "ReportAnalysisResponse": {
+        "properties": {
+          "answer_text": {
+            "type": "string",
+            "title": "Answer Text"
+          },
+          "extracted_chars": {
+            "type": "integer",
+            "title": "Extracted Chars"
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer_text",
+          "extracted_chars",
+          "file_name"
+        ],
+        "title": "ReportAnalysisResponse"
+      },
+      "SessionListResponse": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionMetadata"
+            },
+            "type": "array",
+            "title": "Sessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sessions"
+        ],
+        "title": "SessionListResponse"
+      },
+      "SessionMetadata": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "message_count": {
+            "type": "integer",
+            "title": "Message Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "title",
+          "created_at",
+          "updated_at",
+          "message_count"
+        ],
+        "title": "SessionMetadata"
+      },
+      "SessionPatchRequest": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "title": "SessionPatchRequest"
+      },
+      "SpeakRequest": {
+        "properties": {
+          "text_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text Id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 5000,
+            "title": "Text",
+            "default": ""
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          }
+        },
+        "type": "object",
+        "title": "SpeakRequest"
+      },
+      "TranscribeResponse": {
+        "properties": {
+          "transcript": {
+            "type": "string",
+            "title": "Transcript"
+          },
+          "translated": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "transcript"
+        ],
+        "title": "TranscribeResponse"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

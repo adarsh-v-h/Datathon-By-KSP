@@ -16,26 +16,14 @@ if (typeof window !== 'undefined') {
   }
 }
 
-// CONTRACT
-// takes:  nothing
-// returns: (string|null) — the current JWT access token
-// throws:  never
 export function getToken() {
   return _token
 }
 
-// CONTRACT
-// takes:  nothing
-// returns: (object|null) — the authenticated officer's profile object
-// throws:  never
 export function getOfficer() {
   return _officer
 }
 
-// CONTRACT
-// takes:  token (string|null) — JWT access token to store, officer (object|null) — officer profile to store
-// returns: nothing
-// throws:  never
 export function setToken(token, officer) {
   _token = token || null
   _officer = officer || null
@@ -53,71 +41,76 @@ export function setToken(token, officer) {
   }
 }
 
-// CONTRACT
-// takes:  nothing
-// returns: nothing
-// throws:  never
 export function clearToken() {
   _token = null
   _officer = null
   if (typeof window !== 'undefined') {
     localStorage.removeItem('ksp_auth_token')
     localStorage.removeItem('ksp_officer_profile')
-    // Clear cached analytics data on logout
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i)
-      if (key && key.startsWith('ksp_analytics_cache_')) {
-        localStorage.removeItem(key)
-      }
-    }
-    // Clear cached ticker data on logout
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i)
-      if (key && key.startsWith('ksp_ticker_')) {
+      if (key && (key.startsWith('ksp_analytics_cache_') || key.startsWith('ksp_ticker_'))) {
         localStorage.removeItem(key)
       }
     }
   }
 }
 
-// CONTRACT
-// takes:  nothing
-// returns: (boolean) — true if a token is currently held
-// throws:  never
 export function isLoggedIn() {
   return _token !== null
 }
 
-// CONTRACT
-// takes:  badgeNumber (string) — officer's badge ID, password (string) — plaintext password
-// returns: (Promise<{success: boolean, message?: string, officer?: object}>) — login result
-// throws:  never
 /**
  * POST /api/auth/login
- * Returns { success: boolean, message?: string, officer?: object }.
- * Never throws.
+ * Returns { success: boolean, message?: string, officer?: object, captchaRequired?: boolean, retryAfter?: number }.
  */
-export async function login(badgeNumber, password) {
+export async function login(badgeNumber, password, recaptchaToken = null) {
   try {
+    const payload = {
+      badge_number: badgeNumber,
+      password,
+    }
+    if (recaptchaToken) {
+      payload.recaptcha_token = recaptchaToken
+    }
+
     const response = await fetch(`${API_BASE}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        badge_number: badgeNumber,
-        password,
-      }),
+      body: JSON.stringify(payload),
     })
+
+    const data = await response.json().catch(() => ({}))
+
+    if (response.status === 429) {
+      const retryAfterHeader = response.headers.get('Retry-After')
+      const seconds = retryAfterHeader ? parseInt(retryAfterHeader, 10) : 900
+      const minutes = Math.max(1, Math.ceil(seconds / 60))
+      return {
+        success: false,
+        message: data.detail || `Too many login attempts. Account temporarily locked. Please try again in ${minutes} minutes.`,
+        retryAfter: seconds,
+      }
+    }
+
+    if (response.status === 400 && (response.headers.get('X-Captcha-Required') || (data.detail && data.detail.includes('CAPTCHA')))) {
+      return {
+        success: false,
+        message: data.detail || 'CAPTCHA verification required due to recent failed login attempts.',
+        captchaRequired: true,
+      }
+    }
 
     if (response.status === 401) {
       return { success: false, message: 'Invalid badge number or password.' }
     }
+
     if (!response.ok) {
-      return { success: false, message: 'Login failed. Please try again.' }
+      return { success: false, message: data.detail || 'Login failed. Please try again.' }
     }
 
-    const data = await response.json()
     if (!data?.access_token) {
-      return { success: false, message: 'Login failed. Please try again.' }
+      return { success: false, message: 'Login failed. Invalid token received.' }
     }
 
     setToken(data.access_token, data.officer || null)
@@ -125,18 +118,11 @@ export async function login(badgeNumber, password) {
   } catch (err) {
     return {
       success: false,
-      message: 'Cannot reach the server. Please try again.',
+      message: 'Cannot reach the server. Please check network connection.',
     }
   }
 }
 
-// CONTRACT
-// takes:  nothing
-// returns: (Promise<void>) — resolves after local state is cleared and server notified best-effort
-// throws:  never
-/**
- * POST /api/auth/logout — best effort. Always clears local state.
- */
 export async function logout() {
   const token = _token
   clearToken()
@@ -147,6 +133,6 @@ export async function logout() {
       headers: { Authorization: `Bearer ${token}` },
     })
   } catch (err) {
-    // Stateless logout — server doesn't actually need to know.
+    // Stateless logout
   }
 }

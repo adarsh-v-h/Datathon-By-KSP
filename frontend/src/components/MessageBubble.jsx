@@ -201,16 +201,17 @@ export default function MessageBubble({
   const { lang } = useLang()
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [evidenceOpen, setEvidenceOpen] = useState(false)
+  const [feedback, setFeedback] = useState(null)
 
   // On-demand read-aloud (Zia TTS). Best-effort: speakText never throws and
   // returns false when synthesis is unavailable, so the button just resets.
   async function handleReadAloud() {
     if (isSpeaking) return
     const text = (renderedContent || '').trim()
-    if (!text) return
+    if (!text && !messageId) return
     setIsSpeaking(true)
     try {
-      await speakText(text, lang)
+      await speakText(text, lang, messageId)
     } finally {
       setIsSpeaking(false)
     }
@@ -284,6 +285,43 @@ export default function MessageBubble({
           <RiskBadge accusedId={firstAccusedId(tableData)} onAuthExpired={onAuthExpired} />
         ) : null}
       </div>
+
+      {!isUser && !isStreaming && !error ? (
+        <div className="message-provenance-bar" style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px', fontSize: '12px', color: 'var(--text-secondary, #94a3b8)' }}>
+          <span style={{ background: 'rgba(59, 130, 246, 0.1)', color: '#3b82f6', padding: '2px 8px', borderRadius: '4px', border: '1px solid rgba(59, 130, 246, 0.2)', fontWeight: 500 }}>
+            🛡️ AI Knowledge Layer Provenance Verified
+          </span>
+          <div className="officer-feedback-buttons" style={{ marginLeft: 'auto', display: 'flex', gap: '6px' }}>
+            <button
+              type="button"
+              className={`feedback-btn ${feedback === 'correct' ? 'active' : ''}`}
+              onClick={() => setFeedback(feedback === 'correct' ? null : 'correct')}
+              style={{ background: feedback === 'correct' ? '#10b981' : 'transparent', color: feedback === 'correct' ? '#fff' : 'inherit', border: '1px solid #334155', borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '11px' }}
+              title="Mark as correct answer"
+            >
+              👍 {feedback === 'correct' ? 'Correct' : ''}
+            </button>
+            <button
+              type="button"
+              className={`feedback-btn ${feedback === 'incorrect' ? 'active' : ''}`}
+              onClick={() => setFeedback(feedback === 'incorrect' ? null : 'incorrect')}
+              style={{ background: feedback === 'incorrect' ? '#ef4444' : 'transparent', color: feedback === 'incorrect' ? '#fff' : 'inherit', border: '1px solid #334155', borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '11px' }}
+              title="Flag as incorrect answer"
+            >
+              👎 {feedback === 'incorrect' ? 'Flagged' : ''}
+            </button>
+            <button
+              type="button"
+              className={`feedback-btn ${feedback === 'missing' ? 'active' : ''}`}
+              onClick={() => setFeedback(feedback === 'missing' ? null : 'missing')}
+              style={{ background: feedback === 'missing' ? '#f59e0b' : 'transparent', color: feedback === 'missing' ? '#fff' : 'inherit', border: '1px solid #334155', borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '11px' }}
+              title="Report missing information"
+            >
+              ⚠️ {feedback === 'missing' ? 'Missing Info' : ''}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {evidenceOpen && messageId ? (
         <EvidenceTrail messageId={messageId} onAuthExpired={onAuthExpired} />

@@ -6,28 +6,29 @@ import {
   getOfficer,
 } from '../api/auth.js'
 
-// CONTRACT
-// takes:  nothing
-// returns: (object) — {isAuthenticated, officer, isLoading, error, login, logout} auth state and actions
-// throws:  never
 export function useAuth() {
   const [isAuthenticated, setIsAuthenticated] = useState(isLoggedIn())
   const [officer, setOfficer] = useState(getOfficer())
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [captchaRequired, setCaptchaRequired] = useState(false)
 
-  const login = useCallback(async (badgeNumber, password) => {
+  const login = useCallback(async (badgeNumber, password, recaptchaToken = null) => {
     setError(null)
     setIsLoading(true)
     try {
-      const result = await apiLogin(badgeNumber, password)
+      const result = await apiLogin(badgeNumber, password, recaptchaToken)
       if (result.success) {
         setIsAuthenticated(true)
         setOfficer(result.officer || null)
-        return true
+        setCaptchaRequired(false)
+        return { success: true }
       }
       setError(result.message || 'Login failed.')
-      return false
+      if (result.captchaRequired) {
+        setCaptchaRequired(true)
+      }
+      return result
     } finally {
       setIsLoading(false)
     }
@@ -38,7 +39,8 @@ export function useAuth() {
     setIsAuthenticated(false)
     setOfficer(null)
     setError(null)
+    setCaptchaRequired(false)
   }, [])
 
-  return { isAuthenticated, officer, isLoading, error, login, logout }
+  return { isAuthenticated, officer, isLoading, error, captchaRequired, login, logout }
 }

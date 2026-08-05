@@ -1,0 +1,11 @@
+{
+	"deployment": {
+		"name": "pdf_exporter",
+		"stack": "node18",
+		"type": "advancedio",
+		"env_variables": {}
+	},
+	"execution": {
+		"main": "index.js"
+	}
+}

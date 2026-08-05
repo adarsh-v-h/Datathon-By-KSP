@@ -97,6 +97,7 @@ def main() -> int:
         try:
             h = json.loads(raw)
             check("health.db == connected", h.get("db") == "connected", f"db={h.get('db')}")
+            check("health.grpc == ok", h.get("grpc") == "ok", f"grpc={h.get('grpc')}")
             check("health.llm_coder == ok", h.get("llm_coder") == "ok", f"llm_coder={h.get('llm_coder')}")
             check("health.llm_answer == ok", h.get("llm_answer") == "ok", f"llm_answer={h.get('llm_answer')}")
         except json.JSONDecodeError:

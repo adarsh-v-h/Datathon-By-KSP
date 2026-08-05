@@ -12,6 +12,8 @@ import WelcomeScreen from './WelcomeScreen.jsx'
 import Composer from './Composer.jsx'
 import OfficerRow from './OfficerRow.jsx'
 import { IconSidebarOpen, IconSidebarClose, IconNewChat, IconDownload, IconAnalytics } from './Icons.jsx'
+import { validatePromptLanguage } from '../utils/languageValidator.js'
+import { useLang } from '../context/LangContext.jsx'
 
 // Lazy-loaded: vis-network is a large dependency only needed when an officer
 // opens a network graph. Code-splitting it keeps the main bundle small and the
@@ -74,6 +76,7 @@ function newMessageId() {
 }
 
 export default function ChatWindow({ officer, onLogout }) {
+  const { lang } = useLang()
   const [activeSessionId, setActiveSessionId] = useState(() => newSessionId())
   const [messages, setMessages] = useState([])
   const [inputValue, setInputValue] = useState('')
@@ -278,7 +281,27 @@ export default function ChatWindow({ officer, onLogout }) {
     (override) => {
       const question = (override ?? inputValue).trim()
 
-      if (!question || isStreaming) return
+      const turnSessionId = activeSessionId
+
+      const langCheck = validatePromptLanguage(question, lang)
+      if (!langCheck.isValid) {
+        const userMsg = { id: newMessageId(), role: 'user', content: question }
+        const assistantMsg = {
+          id: newMessageId(),
+          role: 'assistant',
+          content: langCheck.errorMessage,
+          statusText: '',
+          tableData: null,
+          mediaAttachments: null,
+          graphAvailable: false,
+          suggestedFollowUps: null,
+          isStreaming: false,
+          error: false,
+        }
+        setMessages((prev) => [...prev, userMsg, assistantMsg])
+        setInputValue('')
+        return
+      }
 
       const userMsg = {
         id: newMessageId(),
@@ -302,8 +325,6 @@ export default function ChatWindow({ officer, onLogout }) {
       setInputValue('')
       setIsStreaming(true)
       setStatusText('Understanding user query...')
-
-      const turnSessionId = activeSessionId
 
       cancelRef.current = startChatStream(question, activeSessionId, {
         onStatus: (msg) => {

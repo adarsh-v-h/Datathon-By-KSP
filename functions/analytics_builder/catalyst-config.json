@@ -1,0 +1,11 @@
+{
+	"deployment": {
+		"name": "analytics_builder",
+		"stack": "node18",
+		"type": "advancedio",
+		"env_variables": {}
+	},
+	"execution": {
+		"main": "index.js"
+	}
+}

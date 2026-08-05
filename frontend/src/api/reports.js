@@ -106,7 +106,13 @@ export function validateReportFile(file) {
  * @throws {Error} on other failures, using the backend's `detail` message when present
  */
 export async function analyzeReport(file, sessionId, prompt = '') {
-  const dataBase64 = await fileToBase64(file)
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('session_id', sessionId)
+  if (prompt) {
+    formData.append('prompt', prompt)
+  }
+
   const token = getToken()
 
   let response
@@ -114,16 +120,9 @@ export async function analyzeReport(file, sessionId, prompt = '') {
     response = await fetch(`${API_BASE}/api/reports/analyze`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({
-        session_id: sessionId,
-        prompt,
-        file_name: file.name,
-        mime_type: file.type || 'application/octet-stream',
-        data_base64: dataBase64,
-      }),
+      body: formData,
     })
   } catch (err) {
     throw new Error('Cannot reach the server. Please try again.')
