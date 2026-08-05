@@ -1,4 +1,4 @@
-﻿"""
+"""
 Media resolver â€” for any result rows that carry a case_master_id, look up attached
 evidence_media records and emit placeholder signed URLs.
 
@@ -6,6 +6,9 @@ Step 5 will swap the placeholder URL for a real Catalyst Stratus signed URL.
 """
 
 import hashlib
+import os
+
+from config.settings import get
 
 from db.connection import execute_query
 
@@ -76,16 +79,47 @@ def _dummy_media_url(media_type: str | None, stratus_file_id: str | None) -> str
     return None
 
 
+def get_stratus_bucket_base() -> str:
+    """Get Stratus Object Storage bucket base URL from environment settings."""
+    try:
+        url = get("STRATUS_BUCKET_URL")
+    except Exception:
+        url = os.getenv("STRATUS_BUCKET_URL", "https://object-bucket-development.zohostratus.in")
+    return (url or "https://object-bucket-development.zohostratus.in").rstrip("/")
+
+
+def build_stratus_urls(stratus_file_id: str | None, file_name: str | None, media_type: str | None) -> tuple[str, str]:
+    """Construct secure backend proxy preview URL and download URL for evidence media."""
+    if not stratus_file_id:
+        file_id = "default_evidence"
+    else:
+        file_id = str(stratus_file_id).strip()
+
+    name = file_name or f"{file_id}.bin"
+    # Internal secure proxy URL — raw Stratus bucket URLs are NEVER exposed to the frontend client
+    secure_preview_url = f"/api/media/preview/{file_id}?filename={name}"
+    
+    # Fallback to sample media preview for offline testing if sample file_id
+    dummy = _dummy_media_url(media_type, stratus_file_id)
+    preview_url = dummy if dummy else secure_preview_url
+
+    download_url = f"/api/media/download/{file_id}?filename={name}"
+    return preview_url, download_url
+
+
 # CONTRACT
 # takes:  results (list[dict]) — query result rows containing CaseMasterID keys
-# returns: (list[dict]) — media attachment dicts with media_type, url, description, case_master_id
+# returns: (list[dict]) — media attachment dicts with media_type, url, download_url, file_name, description, case_master_id
 # raises:  nothing (DB errors propagate but callers catch)
 async def resolve_media(results: list[dict]) -> list[dict]:
     """
-    Find attached media for every CaseMasterID present in `results`. Returns a list of:
+    Find attached evidence for every CaseMasterID present in `results`. Returns a list of:
         {
+          "media_id": int,
           "media_type": str,
           "url": str,
+          "download_url": str,
+          "file_name": str,
           "description": str,
           "case_master_id": int,
         }
@@ -101,7 +135,6 @@ async def resolve_media(results: list[dict]) -> list[dict]:
     if not case_master_ids:
         return []
 
-    # Build a parameterized IN clause â€” never interpolate ids into SQL.
     placeholders = ",".join(["%s"] * len(case_master_ids))
     sql = (
         "SELECT media_id, case_master_id, media_type, file_name, "
@@ -113,15 +146,20 @@ async def resolve_media(results: list[dict]) -> list[dict]:
 
     out: list[dict] = []
     for r in rows:
-        url = _dummy_media_url(r.get("media_type"), r.get("stratus_file_id"))
-        if url is None:
-            url = f"/api/media/unavailable?file={r.get('stratus_file_id')}"
+        stratus_file_id = r.get("stratus_file_id")
+        file_name = r.get("file_name") or f"evidence_{r.get('media_id')}"
+        media_type = r.get("media_type") or "document"
+        
+        preview_url, download_url = build_stratus_urls(stratus_file_id, file_name, media_type)
 
         out.append(
             {
-                "media_type": r.get("media_type"),
-                "url": url,
-                "description": r.get("description") or r.get("file_name") or "",
+                "media_id": r.get("media_id"),
+                "media_type": media_type,
+                "url": preview_url,
+                "download_url": download_url,
+                "file_name": file_name,
+                "description": r.get("description") or file_name or "",
                 "case_master_id": r.get("case_master_id"),
             }
         )

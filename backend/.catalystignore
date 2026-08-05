@@ -6,11 +6,9 @@ tests/
 .pytest_cache/
 rag_export/
 rag_consolidated/
+rag_kb_docs/
 Dockerfile
 .env
 .env.example
-debug_tools.py
-export_cases_for_rag.py
-consolidate_cases.py
-kb_sync.py
-setup_db.py
+# All dev/management tools live in tools/ — never deployed to AppSail
+tools/

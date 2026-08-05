@@ -1,4 +1,3 @@
-import httpx
 from config.settings import get
 from config.catalyst_token import get_access_token
 from http_client import get_http_client
@@ -13,9 +12,12 @@ class NoSQLError(Exception):
 # raises:  ValueError — when NOSQL_BASE_URL env var is not set
 def _get_base_project_url() -> str:
     nosql_base = get("NOSQL_BASE_URL").rstrip("/")
-    if nosql_base.endswith("/nosql"):
+    if nosql_base.endswith("/nosqltable"):
+        return nosql_base[:-11]
+    elif nosql_base.endswith("/nosql"):
         return nosql_base[:-6]
     return nosql_base
+
 
 # CONTRACT
 # takes:  nothing

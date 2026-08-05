@@ -1,7 +1,8 @@
 """
 Intelligence Ticker — Station situational awareness text, pre-computed at startup
-and refreshed every 2 hours. Each entry is a single AI-narrated sentence tuned
+and refreshed every 2 hours via Catalyst Cron. Each entry is a single AI-narrated sentence tuned
 for the login-screen ticker display.
+Accelerated with Catalyst Cache persistence (key: intelligence_ticker_data).
 
 Cache keys:
   int  unit_id           → investigator/analyst text for that station
@@ -10,19 +11,42 @@ Cache keys:
 """
 
 import sys
+import orjson
 from datetime import datetime
 
-_ticker_cache: dict = {}  # keyed as described above
+_ticker_cache: dict = {}
 
 
 def _log(msg: str) -> None:
     print(f"[intelligence_ticker] {msg}", file=sys.stderr, flush=True)
 
 
-# CONTRACT
-# takes:  unit_id (int) — station unit ID, role (str) — officer role
-# returns: (str | None) — pre-built ticker sentence, or None if cache miss
-# raises:  nothing
+async def restore_ticker_from_catalyst_cache() -> bool:
+    """Attempt to restore _ticker_cache from Catalyst Cache segment."""
+    global _ticker_cache
+    if _ticker_cache:
+        return True
+    try:
+        from db.cache_client import get_value
+        raw_val = await get_value("intelligence_ticker_data")
+        if raw_val:
+            parsed = orjson.loads(raw_val)
+            if isinstance(parsed, dict):
+                # Restore integer keys for unit_id
+                restored = {}
+                for k, v in parsed.items():
+                    if k.isdigit():
+                        restored[int(k)] = v
+                    else:
+                        restored[k] = v
+                _ticker_cache = restored
+                _log("Restored intelligence ticker cache from Catalyst Cache segment.")
+                return True
+    except Exception as e:
+        _log(f"Failed to restore ticker from Catalyst Cache: {e}")
+    return False
+
+
 def get_ticker(unit_id: int | None, role: str) -> str | None:
     """Return the cached ticker sentence for the given officer context."""
     try:
@@ -37,17 +61,12 @@ def get_ticker(unit_id: int | None, role: str) -> str | None:
     return None
 
 
-# CONTRACT
-# takes:  nothing
-# returns: nothing (populates _ticker_cache in-place)
-# raises:  nothing (all errors are logged, never propagated)
 async def build_intelligence_cache() -> None:
     """
     Query the DB for per-station/supervisor/policymaker intelligence data,
     then call the LLM once per entry to narrate it into a single-sentence
-    ticker string. Results are stored in _ticker_cache.
+    ticker string. Results are stored in _ticker_cache and persisted to Catalyst Cache.
 
-    Designed to run at startup and every 2 hours thereafter (via main.py).
     Never raises — errors are logged and the cache is left unchanged for
     that entry so the frontend falls back gracefully to no ticker.
     """
@@ -115,7 +134,6 @@ async def build_intelligence_cache() -> None:
                 descendant_ids = [int(sup_unit)]
             placeholders = ",".join(["%s"] * len(descendant_ids))
 
-            # Open case count across sub-stations
             count_rows = await execute_query(
                 f"""
                 SELECT COUNT(*) AS open_count, COUNT(DISTINCT cm.PoliceStationID) AS station_count
@@ -129,7 +147,6 @@ async def build_intelligence_cache() -> None:
             open_count = count_rows[0]["open_count"] if count_rows else 0
             station_count = count_rows[0]["station_count"] if count_rows else 0
 
-            # Most recent case across sub-stations
             recent_rows = await execute_query(
                 f"""
                 SELECT cm.CrimeNo, cs.CrimeHeadName, u.UnitName, cm.CrimeRegisteredDate AS DateOfRegistration
@@ -213,11 +230,20 @@ async def build_intelligence_cache() -> None:
     except Exception as e:
         _log(f"Policymaker ticker build failed: {e}")
 
+    # Persist to Catalyst Cache
+    try:
+        from db.cache_client import put_value
+        payload_str = orjson.dumps(_ticker_cache, option=orjson.OPT_NON_STR_KEYS).decode("utf-8")
+        await put_value("intelligence_ticker_data", payload_str, expiry_in_hours=6)
+        _log("Persisted intelligence ticker cache to Catalyst Cache segment (key: intelligence_ticker_data).")
+    except Exception as e:
+        _log(f"Failed to persist ticker to Catalyst Cache: {e}")
+
+
     _log("Intelligence cache build complete.")
 
 
 def _fmt_date(val) -> str:
-    """Format a date value (string, datetime.date, or datetime) into a readable string."""
     if val is None:
         return "unknown date"
     if isinstance(val, str):
@@ -232,7 +258,6 @@ def _fmt_date(val) -> str:
 
 
 async def _call_ticker_llm(call_llm, prompt: str) -> str | None:
-    """Call the LLM with the ticker system prompt and user prompt. Returns None on failure."""
     _TICKER_SYSTEM = (
         "You are a police intelligence briefing assistant. "
         "You write a single sentence (max 18 words) for a police dashboard ticker. "
@@ -246,7 +271,6 @@ async def _call_ticker_llm(call_llm, prompt: str) -> str | None:
             system_prompt=_TICKER_SYSTEM,
             max_tokens=512,
         )
-        # Strip leading/trailing whitespace and quotes
         text = raw.strip().strip('"').strip("'").strip()
         return text if text else None
     except Exception as e:

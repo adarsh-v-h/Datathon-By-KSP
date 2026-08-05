@@ -15,12 +15,17 @@ import asyncio
 from uuid import uuid4
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from pipeline.query_pipeline import run_pipeline
-from graph.network_builder import build_graph_for_fir, build_graph_for_accused
+from graph.network_builder import (
+    build_graph_for_fir,
+    build_graph_for_accused,
+    stream_graph_for_fir_generator,
+    stream_graph_for_accused_generator,
+)
 from conversation.history import get_history, save_turn
 from conversation.session_store import create_session
 from auth.simple_auth import get_current_officer, get_current_officer_sse
@@ -33,6 +38,8 @@ from db.chat_store import (
     verify_session_owner,
     get_evidence_trail_for_message,
     get_session_owner,
+    update_session_title,
+    soft_delete_session,
 )
 from pipeline.evidence_trail import save_evidence_trail
 
@@ -42,6 +49,18 @@ router = APIRouter()
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
     session_id: str = Field(..., min_length=1, max_length=128)
+
+
+class ChatQueryRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500)
+    session_id: str | None = Field(None, min_length=1, max_length=128)
+    history_limit: int = Field(10, ge=1, le=50)
+
+
+class SessionPatchRequest(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=100)
+    is_active: bool | None = None
+
 
 
 class ChatResponse(BaseModel):
@@ -151,6 +170,11 @@ async def _persist_turn(session_id: str, officer: dict, question: str, result, s
         )
         await save_evidence_trail(message_id, result.sql_generated, result.table_data)
         await update_session_timestamp(session_id)
+        try:
+            from zia.grpc_server import register_text_id
+            register_text_id(message_id, result.answer_text)
+        except Exception:
+            pass
     except Exception as e:
         _log(f"_persist_turn failed (non-fatal): {e}")
 
@@ -196,14 +220,30 @@ async def graph_by_fir(
     """
     Return a vis.js-compatible network graph centered on a FIR.
 
-    No ownership check: FIR/accused data is station-scoped, not officer-scoped —
+    No ownership check: FIR/accused data is station-scoped, not officer-scoped — 
     any authenticated officer may view any case's network (unlike chat sessions,
     which are officer-owned). The `get_current_officer` auth gate is sufficient.
 
-    Always HTTP 200 with `{"nodes": [...], "edges": [...]}` — the builder returns
+    Always HTTP 200 with `{"nodes": [...], "edges": [...]}` —  the builder returns
     an empty graph on error rather than raising, so this never 500s.
     """
     return await build_graph_for_fir(fir_id)
+
+
+@router.get("/api/graph/fir/{fir_id}/stream")
+async def graph_by_fir_stream(
+    fir_id: int,
+    officer: dict = Depends(get_current_officer_sse),
+):
+    """
+    Stream vis.js-compatible network graph chunks incrementally via SSE.
+    """
+    async def event_generator():
+        async for chunk in stream_graph_for_fir_generator(fir_id):
+            yield f"data: {orjson.dumps(chunk).decode('utf-8')}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @router.get("/api/graph/accused/{accused_id}")
@@ -216,6 +256,22 @@ async def graph_by_accused(
     Same station-scoped authorization model as `graph_by_fir`. Always HTTP 200.
     """
     return await build_graph_for_accused(accused_id)
+
+
+@router.get("/api/graph/accused/{accused_id}/stream")
+async def graph_by_accused_stream(
+    accused_id: int,
+    officer: dict = Depends(get_current_officer_sse),
+):
+    """
+    Stream vis.js-compatible network graph chunks incrementally via SSE for an accused.
+    """
+    async def event_generator():
+        async for chunk in stream_graph_for_accused_generator(accused_id):
+            yield f"data: {orjson.dumps(chunk).decode('utf-8')}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @router.get("/api/chat/sessions", response_model=SessionListResponse)
@@ -353,7 +409,128 @@ async def get_session_messages(
     return MessagesResponse(messages=messages)
 
 
+@router.head("/api/chat/sessions/{session_id}/messages")
+async def head_session_messages(
+    session_id: str,
+    response: Response,
+    officer: dict = Depends(get_current_officer),
+):
+    """
+    Probe chat session messages metadata (HEAD method).
+    Returns X-Total-Count and Content-Type headers without transferring message JSON payload.
+    """
+    owned = await verify_session_owner(session_id, officer["officer_id"])
+    if not owned:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    messages = await get_messages_for_session(session_id)
+    response.headers["X-Total-Count"] = str(len(messages))
+    response.headers["Content-Type"] = "application/json"
+    return Response(status_code=200, headers=dict(response.headers))
+
+
+@router.patch("/api/chat/sessions/{session_id}")
+async def patch_chat_session(
+    session_id: str,
+    request: SessionPatchRequest,
+    officer: dict = Depends(get_current_officer),
+):
+    """
+    Partially update a chat session's title or active status (PATCH method).
+    Enforces BOLA/IDOR ownership checks — returns 404 if not found or not owned.
+    """
+    owned = await verify_session_owner(session_id, officer["officer_id"])
+    if not owned:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    updated = False
+    if request.title is not None:
+        success = await update_session_title(session_id, request.title)
+        if success:
+            updated = True
+    if request.is_active is False:
+        success = await soft_delete_session(session_id, officer["officer_id"])
+        if success:
+            updated = True
+
+    if not updated:
+        raise HTTPException(status_code=400, detail="No valid attributes were updated.")
+
+    return {"status": "success", "session_id": session_id, "message": "Session updated successfully."}
+
+
+@router.delete("/api/chat/sessions/{session_id}")
+async def delete_chat_session(
+    session_id: str,
+    officer: dict = Depends(get_current_officer),
+):
+    """
+    Soft-delete / deactivate a chat session (DELETE method).
+    Enforces BOLA/IDOR ownership checks — returns 404 if not found or not owned.
+    """
+    owned = await verify_session_owner(session_id, officer["officer_id"])
+    if not owned:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    success = await soft_delete_session(session_id, officer["officer_id"])
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to delete session.")
+
+    return {"status": "success", "session_id": session_id, "message": "Session deactivated."}
+
+
+@router.options("/api/chat/sessions/{session_id}")
+async def options_chat_session(session_id: str, response: Response):
+    """
+    Return HTTP communication capabilities for a specific chat session resource (OPTIONS method).
+    Sets Allow header to specify permitted REST methods.
+    """
+    response.headers["Allow"] = "GET, PATCH, DELETE, OPTIONS, HEAD"
+    response.headers["Access-Control-Allow-Methods"] = "GET, PATCH, DELETE, OPTIONS, HEAD"
+    return Response(status_code=200, headers=dict(response.headers))
+
+
+@router.api_route("/api/chat/query", methods=["QUERY"], response_model=ChatResponse)
+async def chat_query(
+    request: ChatQueryRequest,
+    officer: dict = Depends(get_current_officer),
+) -> ChatResponse:
+    """
+    Execute a safe, read-only query using the IETF QUERY method with a JSON request payload body.
+    Guarantees Safe and Idempotent HTTP semantics.
+    """
+    question = request.question.strip()
+    if not question:
+        return ChatResponse(
+            answer_text="Please enter a question.",
+            table_data=[],
+            media_attachments=[],
+            sql_generated="",
+            graph_available=False,
+            suggested_follow_ups=[],
+            error="Empty question.",
+        )
+
+    session_id = request.session_id or f"query-{uuid4()}"
+    try:
+        history = await get_history(session_id) if request.session_id else []
+    except Exception:
+        history = []
+
+    result = await run_pipeline(question=question, history=history, officer=officer)
+    return ChatResponse(
+        answer_text=result.answer_text,
+        table_data=result.table_data,
+        media_attachments=result.media_attachments,
+        sql_generated=result.sql_generated,
+        graph_available=result.graph_available,
+        suggested_follow_ups=result.suggested_follow_ups,
+        error=result.error,
+    )
+
+
 @router.get("/api/chat/messages/{message_id}/evidence-trail")
+
 async def message_evidence_trail(message_id: int, officer: dict = Depends(get_current_officer)):
     """
     Ownership-scoped read of the evidence trail for a specific message.

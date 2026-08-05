@@ -16,9 +16,7 @@ Run: pytest backend/tests/test_unit.py -v
 
 import asyncio
 import io
-import json
-import os
-import sys
+import orjson
 import zipfile
 
 import pytest
@@ -222,11 +220,11 @@ class _MockResponse:
         self._body = body
 
     def json(self):
-        return self._body if isinstance(self._body, dict) else json.loads(self._body)
+        return self._body if isinstance(self._body, dict) else orjson.loads(self._body)
 
     @property
     def text(self):
-        return json.dumps(self._body) if self._body else ""
+        return orjson.dumps(self._body).decode() if self._body else ""
 
 
 class _FakeAsyncClient:
@@ -308,7 +306,8 @@ class TestMediaResolver:
         async def mock_exec(sql, params): return mock_rows
         monkeypatch.setattr("pipeline.media_resolver.execute_query", mock_exec)
         media = asyncio.run(resolve_media([{"case_master_id": 300}]))
-        assert media[0]["url"] == "/api/media/unavailable?file=file999"
+        assert "file999" in media[0]["url"]
+        assert "/api/media/download/file999" in media[0]["download_url"]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -399,7 +398,7 @@ class TestReportExtraction:
 # SECTION: Voice Pipeline
 # ═══════════════════════════════════════════════════════════════════════════════
 
-import voice.zia_voice as zv
+import zia.zia_service as zv
 import routers.voice as vr
 
 
@@ -461,24 +460,26 @@ class TestVoiceTranscribe:
         assert out == "hello"
 
     def test_ping_voice(self, monkeypatch):
-        called_urls = []
+        called = []
 
-        class _FakeClient:
-            async def post(self, url, **kw):
-                called_urls.append(url)
-                if "translate" in url or "TRANSLATE" in url:
-                    return TestVoiceTranscribe._FakeResp(200, {"translated_text": "hello"})
-                elif "tts" in url or "TTS" in url:
-                    return TestVoiceTranscribe._FakeResp(200, content=b"audio_bytes")
-                elif "stt" in url or "STT" in url:
-                    return TestVoiceTranscribe._FakeResp(200, {"data": {"transcript": "hello"}})
-                return TestVoiceTranscribe._FakeResp(200)
+        async def mock_tts(text="OK", language="en"):
+            called.append("tts")
+            return b"audio"
 
-        monkeypatch.setattr(zv, "get", lambda key: f"http://fake/{key}")
-        monkeypatch.setattr(zv, "get_http_client", lambda: _FakeClient())
+        async def mock_stt(audio_bytes, language="en"):
+            called.append("stt")
+            return "hello"
 
-        asyncio.run(zv.ping_voice())
-        assert len(called_urls) == 3
+        async def mock_ttt(text, source_language="kn"):
+            called.append("ttt")
+            return "hello"
+
+        monkeypatch.setattr(zv, "synthesize_speech", mock_tts)
+        monkeypatch.setattr(zv, "transcribe_audio", mock_stt)
+        monkeypatch.setattr(zv, "translate_to_english", mock_ttt)
+
+        asyncio.run(zv.ping_zia())
+        assert set(called) == {"tts", "stt", "ttt"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

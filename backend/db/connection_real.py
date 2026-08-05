@@ -1,20 +1,23 @@
 import asyncio
-import aiomysql
+# pyrefly: ignore [missing-import]
+import asyncmy
+# pyrefly: ignore [missing-import]
+from asyncmy.cursors import DictCursor
 from config.settings import get
 
 _pool = None
 
 # CONTRACT
 # takes:  nothing
-# returns: (aiomysql.Pool) — newly created MySQL connection pool
+# returns: (asyncmy.Pool) — newly created Cython-accelerated MySQL connection pool
 # raises:  ValueError — when required DB env vars are not set,
-#           aiomysql.Error — when database connection fails
-async def create_pool() -> aiomysql.Pool:
+#           asyncmy.Error — when database connection fails
+async def create_pool() -> asyncmy.Pool:
     """
-    Create the global connection pool.
+    Create the global Cython C-accelerated connection pool.
     Called once during FastAPI startup in main.py lifespan.
     Stores pool in module-level _pool variable.
-    Pool settings: minsize=3, maxsize=10, autocommit=True.
+    Pool settings: minsize=10, maxsize=30, autocommit=True.
     connect_timeout=5 seconds.
     """
     global _pool
@@ -26,10 +29,10 @@ async def create_pool() -> aiomysql.Pool:
     db = get("DB_NAME")
     
     import os
-    max_size = int(os.getenv("DB_POOL_MAXSIZE", "30"))
-    min_size = int(os.getenv("DB_POOL_MINSIZE", "10"))
+    max_size = int(os.getenv("DB_POOL_MAXSIZE", "10"))
+    min_size = int(os.getenv("DB_POOL_MINSIZE", "2"))
 
-    _pool = await aiomysql.create_pool(
+    _pool = await asyncmy.create_pool(
         host=host,
         port=port,
         user=user,
@@ -38,15 +41,40 @@ async def create_pool() -> aiomysql.Pool:
         minsize=min_size,
         maxsize=max_size,
         autocommit=True,
-        connect_timeout=5
+        connect_timeout=15
     )
+
+
     return _pool
+
+async def _get_active_pool() -> asyncmy.Pool:
+    global _pool
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    if _pool is not None:
+        pool_loop = getattr(_pool, "_loop", None)
+        if current_loop and pool_loop and pool_loop is not current_loop:
+            try:
+                _pool.terminate()
+            except Exception:
+                pass
+            _pool = None
+
+    if _pool is None:
+        await create_pool()
+    return _pool
+
+
+
 
 # CONTRACT
 # takes:  nothing
-# returns: (aiomysql.Pool) — the existing global connection pool
+# returns: (asyncmy.Pool) — the existing global connection pool
 # raises:  RuntimeError — when pool has not been created yet
-async def get_pool() -> aiomysql.Pool:
+async def get_pool() -> asyncmy.Pool:
     """
     Return the existing pool.
     Raises RuntimeError if pool has not been created yet.
@@ -98,7 +126,7 @@ def _validate_read_only_sql(sql: str) -> str:
 
 async def execute_query(sql: str, params: tuple = ()) -> list[dict]:
     """
-    Execute a SELECT-only or WITH (read-only) query using the global pool.
+    Execute a SELECT-only or WITH (read-only) query using the Cython-accelerated pool.
     """
     # 1. Try to serve from local in-memory lookup cache first
     try:
@@ -110,14 +138,12 @@ async def execute_query(sql: str, params: tuple = ()) -> list[dict]:
         import sys
         print(f"WARNING: Lookup cache interception failed: {e}", file=sys.stderr)
 
-    if _pool is None:
-        raise RuntimeError("Database connection pool has not been created yet.")
-        
+    pool = await _get_active_pool()
     stripped_sql = _validate_read_only_sql(sql)
 
     async def _run():
-        async with _pool.acquire() as conn:
-            async with conn.cursor(aiomysql.DictCursor) as cur:
+        async with pool.acquire() as conn:
+            async with conn.cursor(DictCursor) as cur:
                 if params:
                     await cur.execute(stripped_sql, params)
                 else:
@@ -139,17 +165,16 @@ async def execute_query(sql: str, params: tuple = ()) -> list[dict]:
 #           TimeoutError — when write exceeds 5-second timeout
 async def execute_write(sql: str, params: tuple = ()) -> int:
     """
-    Execute an INSERT or UPDATE statement.
+    Execute an INSERT or UPDATE statement using the Cython-accelerated pool.
     """
-    if _pool is None:
-        raise RuntimeError("Database connection pool has not been created yet.")
+    pool = await _get_active_pool()
 
     stripped = sql.strip()
     if stripped.upper().startswith("SELECT"):
         raise ValueError("Use execute_query() for SELECT statements.")
 
     async def _run():
-        async with _pool.acquire() as conn:
+        async with pool.acquire() as conn:
             async with conn.cursor() as cur:
                 if params:
                     await cur.execute(stripped, params)
@@ -157,6 +182,12 @@ async def execute_write(sql: str, params: tuple = ()) -> int:
                     await cur.execute(stripped)
                 await conn.commit()
                 return cur.lastrowid if stripped.upper().startswith("INSERT") else cur.rowcount
+
+    try:
+        return await asyncio.wait_for(_run(), timeout=5.0)
+    except asyncio.TimeoutError:
+        raise TimeoutError("Database write timed out (5s limit).")
+
 
     try:
         return await asyncio.wait_for(_run(), timeout=5.0)

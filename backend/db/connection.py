@@ -1,52 +1,7 @@
-import sys
-import os
-import json
-import grpc
-import orjson
-
-# Add backend/protos to sys.path for compiled imports
-_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-_BACKEND_DIR = os.path.dirname(_THIS_DIR)
-_PROTOS_DIR = os.path.join(_BACKEND_DIR, "protos")
-if _PROTOS_DIR not in sys.path:
-    sys.path.insert(0, _PROTOS_DIR)
-
-import services_pb2
-import services_pb2_grpc
-
-# Re-export lifespan management and execute_write from connection_real
 from db.connection_real import create_pool, close_pool, get_pool, execute_write
 
-_channels = {}  # loop -> channel
-_stubs = {}     # loop -> stub
+__all__ = ["create_pool", "close_pool", "get_pool", "execute_write", "execute_query", "execute_batch_queries"]
 
-def _get_grpc_stub() -> services_pb2_grpc.SQLServiceStub:
-    import asyncio
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        try:
-            loop = asyncio.get_event_loop()
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-    
-    global _channels, _stubs
-    if loop not in _stubs:
-        channel = grpc.aio.insecure_channel('localhost:50052')
-        _channels[loop] = channel
-        _stubs[loop] = services_pb2_grpc.SQLServiceStub(channel)
-    return _stubs[loop]
-
-async def close_sql_client() -> None:
-    global _channels, _stubs
-    for channel in list(_channels.values()):
-        try:
-            await channel.close()
-        except Exception:
-            pass
-    _channels.clear()
-    _stubs.clear()
 
 
 # CONTRACT
@@ -55,27 +10,81 @@ async def close_sql_client() -> None:
 # returns: (list[dict]) — list of row dicts (column_name → value)
 # raises:  RuntimeError — when query execution fails
 async def execute_query(sql: str, params: tuple = ()) -> list[dict]:
-    """Execute a query via gRPC SQL Service."""
+    """Execute a query directly against MySQL."""
     # 1. Try to serve from local in-memory lookup cache first
-    try:
-        from db.lookup_cache import intercept_lookup_query
-        cached_result = intercept_lookup_query(sql, params)
-        if cached_result is not None:
-            return cached_result
-    except Exception as e:
-        print(f"WARNING: Lookup cache interception failed: {e}", file=sys.stderr)
+    from db.lookup_cache import intercept_lookup_query
+    cached_result = intercept_lookup_query(sql, params)
+    if cached_result is not None:
+        return cached_result
 
-    stub = _get_grpc_stub()
-    params_json = json.dumps(params) if params else ""
-    request = services_pb2.ExecuteQueryRequest(query=sql, params_json=params_json)
-    try:
-        response = await stub.ExecuteQuery(request, timeout=5.0)
-        if not response.rows_json:
-            return []
-        return orjson.loads(response.rows_json)
-    except Exception as e:
+    # 2. Direct execution (zero gRPC socket / JSON serialization overhead)
+    from db.connection_real import execute_query as execute_query_real
+    return await execute_query_real(sql, params)
+
+
+async def execute_batch_queries(queries: list[tuple[str, tuple]]) -> list[list[dict]]:
+    """
+    Execute a batch of (sql, params) tuples via direct connection execution.
+    Returns a list of result row lists matching the input order.
+    """
+    if not queries:
+        return []
+
+    from db.connection_real import execute_query as execute_query_real
+    results = []
+    for sql, params in queries:
+        rows = await execute_query_real(sql, params)
+        results.append(rows)
+    return results
+
+
+
+
+
+class AsyncBatchQueryQueue:
+    def __init__(self, window_ms: float = 5.0, max_batch_size: int = 20):
+        self._window_sec = window_ms / 1000.0
+        self._max_batch_size = max_batch_size
+        self._queue = []
+        self._timer_task = None
+
+    async def add(self, sql: str, params: tuple):
+        import asyncio
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        self._queue.append((sql, params, future))
+
+        if len(self._queue) >= self._max_batch_size:
+            if self._timer_task and not self._timer_task.done():
+                self._timer_task.cancel()
+            self._timer_task = None
+            asyncio.create_task(self._flush())
+        elif self._timer_task is None:
+            self._timer_task = asyncio.create_task(self._wait_and_flush())
+
+        return await future
+
+    async def _wait_and_flush(self):
+        import asyncio
+        await asyncio.sleep(self._window_sec)
+        self._timer_task = None
+        await self._flush()
+
+    async def _flush(self):
+        if not self._queue:
+            return
+        batch = self._queue[:self._max_batch_size]
+        self._queue = self._queue[self._max_batch_size:]
+
+        queries = [(item[0], item[1]) for item in batch]
+        futures = [item[2] for item in batch]
+
         try:
-            from db.connection_real import execute_query as execute_query_real
-            return await execute_query_real(sql, params)
-        except Exception as fallback_err:
-            raise RuntimeError(f"Database query execution failed: {e}") from fallback_err
+            results = await execute_batch_queries(queries)
+            for fut, res in zip(futures, results):
+                if not fut.done():
+                    fut.set_result(res)
+        except Exception as e:
+            for fut in futures:
+                if not fut.done():
+                    fut.set_exception(e)

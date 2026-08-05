@@ -272,33 +272,9 @@ CREATE TABLE evidence_media (
     FOREIGN KEY (case_master_id) REFERENCES CaseMaster(CaseMasterID)
 );
 
-CREATE TABLE chat_sessions (
-    session_id VARCHAR(50) PRIMARY KEY,
-    officer_id INT NOT NULL,
-    title VARCHAR(200) NOT NULL DEFAULT 'Untitled Chat',
-    created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    message_count INT DEFAULT 0,
-    is_active TINYINT(1) DEFAULT 1,
-    KEY idx_sessions_officer (officer_id, updated_at),
-    FOREIGN KEY (officer_id) REFERENCES Employee(EmployeeID)
-);
-
-CREATE TABLE chat_messages (
-    message_id INT AUTO_INCREMENT PRIMARY KEY,
-    session_id VARCHAR(50) NOT NULL,
-    role ENUM('user', 'assistant') NOT NULL,
-    content TEXT NOT NULL,
-    sql_generated TEXT,
-    has_table TINYINT(1) DEFAULT 0,
-    has_media TINYINT(1) DEFAULT 0,
-    graph_available TINYINT(1) DEFAULT 0,
-    created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-    table_data_json MEDIUMTEXT,
-    follow_ups_json TEXT,
-    KEY idx_messages_session (session_id, created_at),
-    FOREIGN KEY (session_id) REFERENCES chat_sessions(session_id)
-);
+-- Note: Chat Sessions & Message Transcripts have been 100% migrated to Catalyst NoSQL
+-- Data Store (chat_sessions_nosql: 50009000000120030, chat_transcripts_nosql: 50009000000120032).
+-- Relational MySQL database is 100% dedicated to read-heavy police analytical queries.
 
 -- Extended tables — roles, audit, risk scoring
 
@@ -319,9 +295,9 @@ CREATE TABLE IF NOT EXISTS chat_evidence_trail (
     row_count           INT,
     case_ids_referenced VARCHAR(500),
     created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (message_id) REFERENCES chat_messages(message_id),
     INDEX idx_trail_message (message_id)
 );
+
 
 CREATE TABLE IF NOT EXISTS audit_log (
     log_id          INT AUTO_INCREMENT PRIMARY KEY,

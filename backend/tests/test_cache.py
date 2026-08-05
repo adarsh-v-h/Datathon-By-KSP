@@ -104,39 +104,39 @@ class TestLRUCache:
 class TestCacheFunctions:
     """Tests for cache-aware database functions"""
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_get_session_owner_cache_hit(self):
         # Prime the cache
         _session_owner_cache.put("sess-123", 456)
         
-        # Should return from cache without hitting DB
-        with patch("db.chat_store.execute_query") as mock_query:
+        # Should return from cache without hitting NoSQL
+        with patch("db.chat_store.nosql_get_session") as mock_nosql:
             result = await get_session_owner("sess-123")
             assert result == 456
-            mock_query.assert_not_called()
+            mock_nosql.assert_not_called()
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_get_session_owner_cache_miss(self):
         clear_caches()
         
-        # Mock DB query
-        with patch("db.chat_store.execute_query") as mock_query:
-            mock_query.return_value = [{"officer_id": 789}]
+        # Mock NoSQL query
+        with patch("db.chat_store.nosql_get_session") as mock_nosql:
+            mock_nosql.return_value = {"id": "sess-456", "officer_id": 789}
             
             result = await get_session_owner("sess-456")
             
             assert result == 789
-            mock_query.assert_called_once()
+            mock_nosql.assert_called_once_with("sess-456")
             
             # Should now be in cache
             assert _session_owner_cache.get("sess-456") == 789
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_get_session_owner_not_found(self):
         clear_caches()
         
-        with patch("db.chat_store.execute_query") as mock_query:
-            mock_query.return_value = []
+        with patch("db.chat_store.nosql_get_session") as mock_nosql:
+            mock_nosql.return_value = None
             
             result = await get_session_owner("nonexistent")
             
@@ -144,34 +144,34 @@ class TestCacheFunctions:
             # Should not cache None results
             assert _session_owner_cache.get("nonexistent") is None
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_create_session_caches_owner(self):
         clear_caches()
         
-        with patch("db.chat_store.execute_write") as mock_write:
-            mock_write.return_value = None
+        with patch("db.chat_store.nosql_create_session") as mock_nosql:
+            mock_nosql.return_value = {"id": "sess-new"}
             
             await create_session("sess-new", 123, "Test Session")
             
             # Should cache the ownership
             assert _session_owner_cache.get("sess-new") == 123
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_create_session_invalidates_officer_sessions(self):
         clear_caches()
         
         # Prime officer sessions cache
         _officer_sessions_cache.put((123, 30), [{"session_id": "old"}])
         
-        with patch("db.chat_store.execute_write") as mock_write:
-            mock_write.return_value = None
+        with patch("db.chat_store.nosql_create_session") as mock_nosql:
+            mock_nosql.return_value = {"id": "sess-new"}
             
             await create_session("sess-new", 123, "Test Session")
             
             # Officer's sessions list should be invalidated
             assert _officer_sessions_cache.get((123, 30)) is None
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_update_session_timestamp_invalidates_officer_sessions(self):
         clear_caches()
         
@@ -179,15 +179,16 @@ class TestCacheFunctions:
         _session_owner_cache.put("sess-123", 456)
         _officer_sessions_cache.put((456, 30), [{"session_id": "sess-123"}])
         
-        with patch("db.chat_store.execute_write") as mock_write:
-            mock_write.return_value = None
+        with patch("db.chat_store.nosql_get_session") as mock_get, patch("db.chat_store.nosql_update_session") as mock_update:
+            mock_get.return_value = {"id": "sess-123", "message_count": 2}
+            mock_update.return_value = {"id": "sess-123"}
             
             await update_session_timestamp("sess-123")
             
             # Officer's sessions list should be invalidated
             assert _officer_sessions_cache.get((456, 30)) is None
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_get_sessions_for_officer_cache_hit(self):
         clear_caches()
         
@@ -195,24 +196,25 @@ class TestCacheFunctions:
         expected = [{"session_id": "sess-1", "title": "Test"}]
         _officer_sessions_cache.put((123, 30), expected)
         
-        with patch("db.chat_store.execute_query") as mock_query:
+        with patch("db.chat_store.nosql_list_sessions") as mock_nosql:
             result = await get_sessions_for_officer(123, 30)
             
             assert result == expected
-            mock_query.assert_not_called()
+            mock_nosql.assert_not_called()
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_get_sessions_for_officer_cache_miss(self):
         clear_caches()
         
-        with patch("db.chat_store.execute_query") as mock_query:
-            mock_query.return_value = [
+        with patch("db.chat_store.nosql_list_sessions") as mock_nosql:
+            mock_nosql.return_value = [
                 {
-                    "session_id": "sess-1",
+                    "id": "sess-1",
                     "title": "Test",
                     "created_at": None,
                     "updated_at": None,
-                    "message_count": 5
+                    "message_count": 5,
+                    "is_active": True
                 }
             ]
             
@@ -220,27 +222,27 @@ class TestCacheFunctions:
             
             assert len(result) == 1
             assert result[0]["session_id"] == "sess-1"
-            mock_query.assert_called_once()
+            mock_nosql.assert_called_once_with(123)
             
             # Should now be cached
             cached = _officer_sessions_cache.get((123, 30))
             assert cached is not None
             assert len(cached) == 1
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_verify_session_owner_uses_cache(self):
         clear_caches()
         
         # Prime cache
         _session_owner_cache.put("sess-123", 456)
         
-        with patch("db.chat_store.execute_query") as mock_query:
+        with patch("db.chat_store.nosql_get_session") as mock_nosql:
             result = await verify_session_owner("sess-123", 456)
             
             assert result is True
-            mock_query.assert_not_called()
+            mock_nosql.assert_not_called()
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_verify_session_owner_wrong_owner(self):
         clear_caches()
         
@@ -251,15 +253,15 @@ class TestCacheFunctions:
         
         assert result is False
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_save_message_pair_invalidates_messages_cache(self):
         clear_caches()
         
         # Prime messages cache
         _session_messages_cache.put("sess-123", [{"message_id": 1, "content": "old"}])
         
-        with patch("db.chat_store.execute_write") as mock_write:
-            mock_write.return_value = 42  # message_id
+        with patch("db.chat_store.nosql_save_turn") as mock_nosql:
+            mock_nosql.return_value = None
             
             await save_message_pair(
                 session_id="sess-123",
@@ -276,7 +278,7 @@ class TestCacheFunctions:
             # Messages cache should be invalidated
             assert _session_messages_cache.get("sess-123") is None
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_get_messages_for_session_cache_hit(self):
         clear_caches()
         
@@ -284,29 +286,25 @@ class TestCacheFunctions:
         expected = [{"message_id": 1, "role": "user", "content": "Hello"}]
         _session_messages_cache.put("sess-123", expected)
         
-        with patch("db.chat_store.execute_query") as mock_query:
+        with patch("db.chat_store.nosql_get_history") as mock_nosql:
             result = await get_messages_for_session("sess-123")
             
             assert result == expected
-            mock_query.assert_not_called()
+            mock_nosql.assert_not_called()
     
-    @pytest.mark.asyncio
+    @pytest.mark.anyio
     async def test_get_messages_for_session_cache_miss(self):
         clear_caches()
         
-        with patch("db.chat_store.execute_query") as mock_query:
-            mock_query.return_value = [
+        with patch("db.chat_store.nosql_get_history") as mock_nosql:
+            mock_nosql.return_value = [
                 {
                     "message_id": 1,
                     "role": "user",
                     "content": "Hello",
-                    "sql_generated": "",
-                    "has_table": False,
-                    "has_media": False,
-                    "graph_available": False,
-                    "table_data_json": None,
-                    "follow_ups_json": None,
-                    "created_at": None
+                    "sql": "",
+                    "table": [],
+                    "timestamp": None
                 }
             ]
             
@@ -314,7 +312,7 @@ class TestCacheFunctions:
             
             assert len(result) == 1
             assert result[0]["content"] == "Hello"
-            mock_query.assert_called_once()
+            mock_nosql.assert_called_once_with("sess-123")
             
             # Should now be cached
             cached = _session_messages_cache.get("sess-123")

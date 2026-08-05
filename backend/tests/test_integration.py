@@ -243,12 +243,11 @@ _TEST_CASES = [
 
 async def _write_raw(sql: str, params=None) -> int:
     """Direct write bypassing the SELECT-only guard."""
-    import aiomysql
-    from dotenv import dotenv_values
-    env = dotenv_values(os.path.join(os.path.dirname(_here), ".env"))
-    conn = await aiomysql.connect(
-        host=env["DB_HOST"], port=int(env.get("DB_PORT", 3306)),
-        user=env["DB_USER"], password=env["DB_PASSWORD"], db=env["DB_NAME"]
+    import asyncmy
+    from config.settings import get
+    conn = await asyncmy.connect(
+        host=get("DB_HOST"), port=int(get("DB_PORT")),
+        user=get("DB_USER"), password=get("DB_PASSWORD"), db=get("DB_NAME")
     )
     try:
         async with conn.cursor() as cur:
@@ -257,6 +256,7 @@ async def _write_raw(sql: str, params=None) -> int:
             return cur.lastrowid
     finally:
         conn.close()
+
 
 
 async def test_e2e_rag_pipeline():
@@ -332,22 +332,24 @@ async def test_e2e_rag_pipeline():
         import importlib.util, pathlib
         spec = importlib.util.spec_from_file_location(
             "export_cases_for_rag",
-            os.path.join(_here, "export_cases_for_rag.py")
+            os.path.join(_backend_root, "export_cases_for_rag.py")
         )
+
         export_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(export_mod)
         await export_mod.main()
         _ok("Export + consolidation ran without error")
 
         # Verify raw export files
-        export_dir = os.path.join(_here, "rag_export")
+        export_dir = os.path.join(_backend_root, "rag_export")
         for tc in _TEST_CASES:
             matches = glob.glob(os.path.join(export_dir, f"case_{tc['CrimeNo']}*"))
             assert matches, f"Raw export file missing for {tc['CrimeNo']}"
         _ok("All 3 test cases found in rag_export/")
 
         # Verify consolidated files
-        consol_dir = os.path.join(_here, "rag_consolidated")
+        consol_dir = os.path.join(_backend_root, "rag_consolidated")
+
         consol_files = glob.glob(os.path.join(consol_dir, "*.txt"))
         found = {}
         for fpath in consol_files:

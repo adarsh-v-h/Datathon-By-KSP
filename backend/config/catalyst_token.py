@@ -34,8 +34,6 @@ import asyncio
 import sys
 import time
 
-import httpx
-
 from config.settings import get
 from http_client import get_http_client
 
@@ -108,7 +106,14 @@ def _static_token() -> str | None:
 # returns: (str) — a freshly minted access token
 # raises:  RuntimeError — when refresh creds/endpoint are missing or the response has no access_token,
 #           httpx.HTTPError — on network/HTTP failure
+_rate_limit_until = 0.0
+
 async def _refresh_access_token(timeout: float = 15.0) -> str:
+    global _cached_token, _expires_at, _rate_limit_until
+    now = time.time()
+    if now < _rate_limit_until and _cached_token:
+        return _cached_token
+
     creds = _refresh_credentials()
     url = _accounts_url()
     if not creds or not url:
@@ -116,27 +121,35 @@ async def _refresh_access_token(timeout: float = 15.0) -> str:
     client_id, client_secret, refresh_tok = creds
 
     client = get_http_client()
-    resp = await client.post(
-        url,
-        data={
-            "grant_type": "refresh_token",
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_tok,
-        },
-        timeout=timeout,
-    )
-    resp.raise_for_status()
-    data = resp.json() or {}
-    token = data.get("access_token")
-    if not token:
-        raise RuntimeError(f"OAuth refresh returned no access_token: {data}")
+    try:
+        resp = await client.post(
+            url,
+            data={
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_tok,
+            },
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json() or {}
+        token = data.get("access_token")
+        if not token:
+            raise RuntimeError(f"OAuth refresh returned no access_token: {data}")
 
-    lifetime = int(data.get("expires_in") or _DEFAULT_LIFETIME_SECONDS)
-    global _cached_token, _expires_at
-    _cached_token = token
-    _expires_at = time.time() + max(0, lifetime - _EXPIRY_SKEW_SECONDS)
-    return token
+        lifetime = int(data.get("expires_in") or _DEFAULT_LIFETIME_SECONDS)
+        _cached_token = token
+        _expires_at = time.time() + max(0, lifetime - _EXPIRY_SKEW_SECONDS)
+        _rate_limit_until = 0.0
+        return token
+    except Exception as e:
+        if "400" in str(e) or "too many requests" in str(e).lower():
+            print("WARNING: Zoho OAuth rate-limited, cooling down for 60s.", file=sys.stderr, flush=True)
+            _rate_limit_until = time.time() + 60.0
+            if _cached_token:
+                return _cached_token
+        raise
 
 
 # CONTRACT

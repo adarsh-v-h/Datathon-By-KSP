@@ -1,103 +1,126 @@
 """
-Login brute-force rate limiter.
+Login brute-force rate limiter & CAPTCHA trigger.
+Accelerated with Catalyst Cache segment persistence across AppSail worker instances.
 
-WHY a separate limiter from pipeline/rate_limiter.py:
-    The station-wide limiter (pipeline/rate_limiter.py) intentionally exempts
-    /api/auth/login (main.py's _RATE_LIMIT_EXEMPT) because it reads the
-    station id (unit_id) from the JWT — but there IS no JWT yet at login time.
-    A login-specific limiter has to key off something available BEFORE
-    authentication: the badge number being attempted.
-
-WHAT THIS PROTECTS AGAINST:
-    Officer passwords are currently KGID (badge number) + "123" (see
-    migrate_password_hash.py / auth/simple_auth.py::login). That formula is
-    guessable from the badge number alone, which is not a secret (it appears
-    in the JWT and UI). Without a limiter, an attacker who knows/guesses a
-    badge number could script unlimited login attempts. This closes that gap
-    by capping attempts per badge number within a rolling window, independent
-    of whether the password scheme is later strengthened.
-
-MODEL:
-    Fixed window, in-memory, per-instance (no cross-instance sync — login
-    volume is low enough that this doesn't need the Cache-backed convergence
-    the station limiter uses). Keyed by the *lowercased badge number being
-    attempted*, not by IP: the threat is "guess this officer's password",
-    which is the same regardless of source IP, and IP-keying would be
-    trivially bypassed by rotating source addresses anyway while badge-number
-    keying directly protects the actual credential being brute-forced.
-
-FAIL-OPEN:
-    Any unexpected internal error in the limiter allows the request through —
-    availability for legitimate officers matters more than a perfectly precise
-    counter, matching the station limiter's philosophy.
+Keyed by composite fingerprint: (Client IP + Badge Number).
+Triggers CAPTCHA after 3 failed attempts; Progressive lockout after 10 failed attempts.
 """
 
+import sys
 import time
 from dataclasses import dataclass
 
-# ── Tunables ────────────────────────────────────────────────────────────────
-MAX_ATTEMPTS = 10          # login attempts allowed per badge number per window
-WINDOW_SECONDS = 15 * 60   # 15-minute rolling window
+CAPTCHA_THRESHOLD = 3      # Failed attempts before CAPTCHA required
+MAX_ATTEMPTS = 10          # Failed attempts before progressive lockout
+WINDOW_HOURS = 1           # 1-hour expiry in Catalyst Cache
 
-# _attempts[badge_number] = {"count": int, "window_start": float}
-_attempts: dict[str, dict] = {}
+_local_memory_fallback: dict[str, dict] = {}
+
+
+def _log(msg: str) -> None:
+    print(f"[login_rate_limiter] {msg}", file=sys.stderr, flush=True)
 
 
 @dataclass
 class LoginRateLimitResult:
-    """Outcome of a login attempt check. `allowed=False` → caller returns HTTP 429."""
+    """Outcome of a login attempt check."""
     allowed: bool
+    captcha_required: bool
     retry_after_seconds: int
 
 
-# CONTRACT
-# takes:  badge_number (str) — the badge number being attempted (case-insensitive key)
-# returns: (LoginRateLimitResult) — whether this attempt is allowed, and retry-after if not
-# raises:  nothing (fails open on any internal error)
-def check_login_attempt(badge_number: str) -> LoginRateLimitResult:
+def _make_cache_key(ip: str, badge_number: str) -> str:
+    clean_ip = (ip or "127.0.0.1").strip().replace(":", "_")
+    clean_badge = (badge_number or "unknown").strip().lower()
+    return f"login_fail_{clean_ip}_{clean_badge}"
+
+
+async def check_login_attempt(ip: str, badge_number: str) -> LoginRateLimitResult:
     """
-    Call BEFORE verifying credentials for a login attempt. Always increments
-    the counter for this badge number (failed and successful attempts both
-    count toward the window — this bounds total attempts, not just failures).
+    Check failed login attempt status for composite key (IP + Badge).
+    Returns whether attempt is allowed, whether CAPTCHA is required, and retry_after seconds.
     """
+    key = _make_cache_key(ip, badge_number)
+    count = 0
+    window_start = time.time()
+
     try:
-        key = (badge_number or "").strip().lower()
-        if not key:
-            return LoginRateLimitResult(True, 0)
+        from db.cache_client import get_value
+        val = await get_value(key)
+        if val is not None:
+            parts = str(val).split(":")
+            count = int(parts[0])
+            if len(parts) > 1:
+                window_start = float(parts[1])
+        else:
+            entry = _local_memory_fallback.get(key)
+            if entry:
+                count = entry["count"]
+                window_start = entry["window_start"]
+    except Exception as e:
+        _log(f"[FALLBACK] Login Rate Limiter: Catalyst Cache read failed ({e}). Using in-memory rate limit fallback.")
+        entry = _local_memory_fallback.get(key)
+        if entry:
+            count = entry["count"]
+            window_start = entry["window_start"]
 
-        now = time.time()
-        entry = _attempts.get(key)
-        if entry is None or now - entry["window_start"] >= WINDOW_SECONDS:
-            entry = {"count": 0, "window_start": now}
-            _attempts[key] = entry
+    now = time.time()
+    elapsed = now - window_start
 
-        if entry["count"] >= MAX_ATTEMPTS:
-            retry_after = max(1, int(entry["window_start"] + WINDOW_SECONDS - now))
-            return LoginRateLimitResult(False, retry_after)
+    # Check hard lockout threshold
+    if count >= MAX_ATTEMPTS:
+        retry_after = max(1, int(3600 - elapsed))
+        return LoginRateLimitResult(
+            allowed=False,
+            captcha_required=True,
+            retry_after_seconds=retry_after
+        )
 
+    # Check CAPTCHA requirement threshold
+    captcha_required = count >= CAPTCHA_THRESHOLD
+
+    return LoginRateLimitResult(
+        allowed=True,
+        captcha_required=captcha_required,
+        retry_after_seconds=0
+    )
+
+
+async def record_failed_attempt(ip: str, badge_number: str) -> None:
+    """Increment failed login attempt count in Catalyst Cache."""
+    key = _make_cache_key(ip, badge_number)
+    count = 0
+    now = time.time()
+
+    try:
+        from db.cache_client import get_value, put_value
+        val = await get_value(key)
+        if val is not None:
+            parts = str(val).split(":")
+            count = int(parts[0])
+
+        new_count = count + 1
+        new_val = f"{new_count}:{now}"
+        success = await put_value(key, new_val, expiry_in_hours=WINDOW_HOURS)
+        if not success:
+            entry = _local_memory_fallback.get(key, {"count": count, "window_start": now})
+            entry["count"] += 1
+            _local_memory_fallback[key] = entry
+    except Exception as e:
+        _log(f"[FALLBACK] Login Rate Limiter: Catalyst Cache write failed ({e}). Recording attempt in local memory.")
+        entry = _local_memory_fallback.get(key, {"count": 0, "window_start": now})
         entry["count"] += 1
-        return LoginRateLimitResult(True, 0)
-    except Exception:  # noqa: BLE001 — never let the limiter block a login
-        return LoginRateLimitResult(True, 0)
+        _local_memory_fallback[key] = entry
 
 
-# CONTRACT
-# takes:  badge_number (str) — badge number whose counter should be cleared
-# returns: nothing
-# raises:  nothing
-def reset_login_attempts(badge_number: str) -> None:
-    """Call after a SUCCESSFUL login so a legitimate officer isn't left near
-    the cap by their own earlier typos."""
+async def reset_login_attempts(ip: str, badge_number: str) -> None:
+    """Clear failed login attempts on successful authentication."""
+    key = _make_cache_key(ip, badge_number)
+    _local_memory_fallback.pop(key, None)
     try:
-        key = (badge_number or "").strip().lower()
-        _attempts.pop(key, None)
-    except Exception:  # noqa: BLE001
-        pass
+        from db.cache_client import delete_value
+        await delete_value(key)
+    except Exception as e:
+        _log(f"[FALLBACK] Login Rate Limiter: Catalyst Cache delete failed ({e}). Clearing local memory entry.")
+        _local_memory_fallback.pop(key, None)
 
-
-# CONTRACT
-# takes:  nothing
-# returns: nothing (test helper: clears all in-memory state)
-# raises:  nothing
-def _reset_for_tests() -> None:
-    _attempts.clear()

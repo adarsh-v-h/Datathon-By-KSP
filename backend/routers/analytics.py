@@ -162,3 +162,15 @@ async def forecasting_repeat_crimes(
 @router.get("/api/analytics/forecasting/gang-activity")
 async def forecasting_gang_activity(officer: dict = Depends(get_current_officer)):
     return {"alerts": await get_gang_activity_alerts()}
+
+
+@router.api_route("/internal/analytics/cache", methods=["PURGE"])
+async def purge_analytics_cache():
+    """
+    Explicitly invalidate/flush pre-computed Catalyst Cache segments (PURGE method).
+    """
+    from db.cache_client import delete_value
+    await delete_value("analytics_dashboard_data")
+    await delete_value("intelligence_ticker_data")
+    return {"status": "success", "message": "Pre-computed analytics cache segments purged successfully."}
+

@@ -3,7 +3,8 @@ Chat session export — PDF (primary) and HTML (fallback) formats.
 Uses fpdf2 for PDF generation — pure Python, no system dependencies.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
+
 from auth.simple_auth import get_current_officer
 from auth.role_guard import log_action
 from db.chat_store import get_messages_for_session, verify_session_owner
@@ -14,7 +15,10 @@ from zoneinfo import ZoneInfo
 import io
 import html as html_lib
 
-from fpdf import FPDF
+from reportlab.lib.pagesizes import letter
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 
 router = APIRouter()
 
@@ -28,6 +32,18 @@ def _escape(value) -> str:
     if value is None:
         return ""
     return html_lib.escape(str(value), quote=True)
+
+
+# CONTRACT
+# takes:  text (str) — raw text that may contain characters font can't encode
+# returns: (str) — text safe for rendering (latin-1 compatible)
+# raises:  nothing
+def _safe_text(text: str) -> str:
+    """Replace characters that default fonts can't render."""
+    if not text:
+        return ""
+    return text.encode("latin-1", errors="replace").decode("latin-1")
+
 
 
 # CONTRACT
@@ -74,176 +90,117 @@ def _merge_history_tables(messages: list, history: list) -> list:
     return merged
 
 
-# ─── PDF Builder ─────────────────────────────────────────────────────────────
-
 # CONTRACT
 # takes:  officer_name (str) — officer's display name, badge_number (str) — KGID,
 #          title (str) — session title, messages (list) — message dicts with content and optional table_data
 # returns: (bytes) — complete PDF document as bytes
 # raises:  nothing
 def _build_pdf(officer_name: str, badge_number: str, title: str, messages: list) -> bytes:
-    pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=20)
-    pdf.add_page()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        rightMargin=36,
+        leftMargin=36,
+        topMargin=36,
+        bottomMargin=36,
+    )
+    styles = getSampleStyleSheet()
+    
+    title_style = ParagraphStyle(
+        "KSPTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=16,
+        textColor=colors.HexColor("#cc785c"),
+        spaceAfter=4,
+    )
+    meta_style = ParagraphStyle(
+        "KSPMeta",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9,
+        textColor=colors.HexColor("#666666"),
+        spaceAfter=2,
+    )
+    cell_style = ParagraphStyle(
+        "KSPCell",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8,
+        textColor=colors.HexColor("#1e1e1e"),
+    )
+    cell_header_style = ParagraphStyle(
+        "KSPCellHeader",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        textColor=colors.white,
+    )
+    user_style = ParagraphStyle(
+        "KSPUserMsg",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=10,
+        textColor=colors.HexColor("#1e1e1e"),
+        backColor=colors.HexColor("#f0ebe3"),
+        borderPadding=6,
+        spaceAfter=8,
+    )
+    assistant_style = ParagraphStyle(
+        "KSPAssistantMsg",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=10,
+        textColor=colors.HexColor("#1e1e1e"),
+        spaceAfter=6,
+    )
+    label_style = ParagraphStyle(
+        "KSPLabel",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        textColor=colors.HexColor("#646464"),
+        spaceAfter=2,
+    )
 
-    # Header
-    pdf.set_font("Helvetica", "B", 16)
-    pdf.set_text_color(204, 120, 92)  # KSP brand color #cc785c
-    pdf.cell(0, 10, "KSP Crime Intelligence", new_x="LMARGIN", new_y="NEXT")
-
-    pdf.set_font("Helvetica", "", 9)
-    pdf.set_text_color(100, 100, 100)
+    story = []
+    story.append(Paragraph("KSP Crime Intelligence", title_style))
     export_date = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d %B %Y, %I:%M %p")
-    pdf.cell(0, 5, f"Officer: {officer_name} ({badge_number})  |  Session: {title}", new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 5, f"Exported: {export_date}", new_x="LMARGIN", new_y="NEXT")
+    story.append(Paragraph(f"Officer: {_escape(officer_name)} ({_escape(badge_number)}) | Session: {_escape(title)}", meta_style))
+    story.append(Paragraph(f"Exported: {export_date}", meta_style))
+    story.append(Spacer(1, 4))
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#cc785c"), spaceBefore=2, spaceAfter=10))
 
-    # Separator line
-    pdf.set_draw_color(204, 120, 92)
-    pdf.set_line_width(0.5)
-    pdf.line(10, pdf.get_y() + 3, 200, pdf.get_y() + 3)
-    pdf.ln(8)
-
-    # Messages
     for msg in messages:
         if msg["role"] == "user":
-            _render_user_message(pdf, msg.get("content", ""))
+            story.append(Paragraph("OFFICER:", label_style))
+            story.append(Paragraph(_escape(msg.get("content", "")), user_style))
         else:
-            _render_assistant_message(pdf, msg)
+            story.append(Paragraph("ASSISTANT:", label_style))
+            story.append(Paragraph(_escape(msg.get("content", "")), assistant_style))
 
-    # Footer
-    pdf.ln(10)
-    pdf.set_draw_color(200, 200, 200)
-    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
-    pdf.ln(4)
-    pdf.set_font("Helvetica", "I", 8)
-    pdf.set_text_color(150, 150, 150)
-    pdf.cell(0, 5, "Karnataka State Police  |  Confidential  |  Not for public distribution", align="C")
+            table_data = msg.get("table_data")
+            if table_data and isinstance(table_data, list) and len(table_data) > 0:
+                cols = list(table_data[0].keys())[:6]
+                table_rows = [[Paragraph(f"<b>{_escape(str(c))[:20]}</b>", cell_header_style) for c in cols]]
+                for row in table_data[:50]:
+                    table_rows.append([Paragraph(_escape(str(row.get(c, "")))[:30], cell_style) for c in cols])
+                
+                t = Table(table_rows, colWidths=[85] * len(cols))
+                t.setStyle(TableStyle([
+                    ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#cc785c")),
+                    ('ALIGN', (0,0), (-1,-1), 'LEFT'),
+                    ('BOTTOMPADDING', (0,0), (-1,0), 4),
+                    ('BACKGROUND', (0,1), (-1,-1), colors.HexColor("#faf9f5")),
+                    ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#e0d9d0")),
+                ]))
+                story.append(t)
+                story.append(Spacer(1, 6))
 
-    return pdf.output()
+    doc.build(story)
+    return buffer.getvalue()
 
-
-# CONTRACT
-# takes:  pdf (FPDF) — the PDF document being built, content (str) — user message text
-# returns: nothing
-# raises:  nothing
-def _render_user_message(pdf: FPDF, content: str):
-    pdf.set_font("Helvetica", "B", 8)
-    pdf.set_text_color(100, 100, 100)
-    pdf.cell(0, 5, "OFFICER:", new_x="LMARGIN", new_y="NEXT")
-
-    pdf.set_font("Helvetica", "", 10)
-    pdf.set_text_color(30, 30, 30)
-    pdf.set_fill_color(240, 235, 227)  # Light beige background
-    pdf.multi_cell(0, 5, _safe_text(content), fill=True)
-    pdf.ln(4)
-
-
-# CONTRACT
-# takes:  pdf (FPDF) — the PDF document being built, msg (dict) — assistant message dict with content, table_data, sql_generated, media_attachments
-# returns: nothing
-# raises:  nothing
-def _render_assistant_message(pdf: FPDF, msg: dict):
-    pdf.set_font("Helvetica", "B", 8)
-    pdf.set_text_color(100, 100, 100)
-    pdf.cell(0, 5, "ASSISTANT:", new_x="LMARGIN", new_y="NEXT")
-
-    # Answer text
-    content = msg.get("content", "")
-    pdf.set_font("Helvetica", "", 10)
-    pdf.set_text_color(30, 30, 30)
-    pdf.multi_cell(0, 5, _safe_text(content))
-
-    # Table data
-    table_data = msg.get("table_data")
-    if table_data and isinstance(table_data, list) and len(table_data) > 0:
-        _render_table(pdf, table_data)
-
-    # SQL generated (evidence trail inline)
-    sql = msg.get("sql_generated")
-    if sql and isinstance(sql, str) and sql.strip():
-        pdf.ln(2)
-        pdf.set_font("Courier", "", 7)
-        pdf.set_text_color(80, 80, 80)
-        pdf.set_fill_color(245, 243, 238)
-        pdf.multi_cell(0, 3.5, f"Query: {_safe_text(sql.strip())}", fill=True)
-        pdf.set_font("Helvetica", "", 10)
-
-    # Media attachments (placeholder)
-    media = msg.get("media_attachments")
-    if media and isinstance(media, list) and len(media) > 0:
-        pdf.ln(2)
-        pdf.set_font("Helvetica", "I", 8)
-        pdf.set_text_color(120, 120, 120)
-        for item in media[:5]:
-            media_type = item.get("media_type", "file")
-            desc = item.get("description", "")
-            pdf.cell(0, 4, f"[Media: {media_type} - {desc}]", new_x="LMARGIN", new_y="NEXT")
-
-    pdf.ln(4)
-
-
-# CONTRACT
-# takes:  pdf (FPDF) — the PDF document being built, rows (list[dict]) — table data rows
-# returns: nothing
-# raises:  nothing
-def _render_table(pdf: FPDF, rows: list[dict]):
-    if not rows:
-        return
-
-    display_rows = rows[:50]
-    cols = list(display_rows[0].keys())
-
-    # Calculate column widths (proportional to content)
-    page_width = pdf.w - 20  # margins
-    max_cols = min(len(cols), 6)  # cap at 6 columns to fit page
-    cols = cols[:max_cols]
-    col_width = page_width / max_cols
-
-    pdf.ln(3)
-    pdf.set_font("Helvetica", "B", 7)
-
-    # Header row
-    pdf.set_fill_color(204, 120, 92)
-    pdf.set_text_color(255, 255, 255)
-    for col in cols:
-        pdf.cell(col_width, 5, _safe_text(str(col))[:20], border=1, fill=True)
-    pdf.ln()
-
-    # Data rows
-    pdf.set_font("Helvetica", "", 7)
-    pdf.set_text_color(30, 30, 30)
-    for i, row in enumerate(display_rows):
-        if i % 2 == 0:
-            pdf.set_fill_color(250, 249, 245)
-        else:
-            pdf.set_fill_color(255, 255, 255)
-        for col in cols:
-            val = str(row.get(col, ""))[:30]
-            pdf.cell(col_width, 4.5, _safe_text(val), border=1, fill=True)
-        pdf.ln()
-
-    # Footer
-    total = len(rows)
-    if total > 50:
-        footer_text = f"Showing first 50 of {total} records."
-    else:
-        footer_text = f"{total} record{'s' if total != 1 else ''}."
-    pdf.set_font("Helvetica", "I", 7)
-    pdf.set_text_color(100, 100, 100)
-    pdf.cell(0, 4, footer_text, new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(2)
-
-
-# CONTRACT
-# takes:  text (str) — raw text that may contain characters fpdf2 can't encode
-# returns: (str) — text safe for fpdf2 rendering (latin-1 compatible)
-# raises:  nothing
-def _safe_text(text: str) -> str:
-    """Replace characters that fpdf2's default font can't render."""
-    if not text:
-        return ""
-    # fpdf2 with built-in fonts uses latin-1; replace non-latin chars
-    return text.encode("latin-1", errors="replace").decode("latin-1")
 
 
 # ─── HTML Builder (kept as fallback) ─────────────────────────────────────────
@@ -380,7 +337,32 @@ async def export_session_pdf(
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
-    # PDF (default)
+    # PDF (default) — attempt serverless function delegation first
+    try:
+        import sys
+        from config.settings import get
+        pdf_func_url = get("CATALYST_PDF_FUNCTION_URL", None)
+        if pdf_func_url:
+            from http_client import get_http_client
+            client = get_http_client()
+            payload = {
+                "officer_name": officer_name,
+                "badge_number": badge_number,
+                "title": title,
+                "messages": messages,
+            }
+            resp = await client.post(pdf_func_url, json=payload, timeout=15.0)
+            if resp.status_code == 200 and resp.content:
+                filename = f"KSP-{session_id[:8]}.pdf"
+                return StreamingResponse(
+                    io.BytesIO(resp.content),
+                    media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+    except Exception as e:
+        print(f"[FALLBACK] PDF Exporter Function: Serverless PDF function unreachable/failed ({e}). Falling back to in-process PDF builder.", file=sys.stderr)
+
+
     pdf_bytes = _build_pdf(officer_name, badge_number, title, messages)
     filename = f"KSP-{session_id[:8]}.pdf"
     return StreamingResponse(
@@ -388,3 +370,45 @@ async def export_session_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.head("/api/chat/sessions/{session_id}/export")
+async def head_export_session_pdf(
+    session_id: str,
+    format: str = Query("pdf", pattern="^(pdf|html)$"),
+    officer: dict = Depends(get_current_officer),
+):
+    """
+    Probe PDF/HTML export metadata (HEAD method).
+    Enforces ownership and message validation, returning headers without rendering full PDF.
+    """
+    owned = await verify_session_owner(session_id, officer["officer_id"])
+    if not owned:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    messages = await get_messages_for_session(session_id)
+    if not messages:
+        raise HTTPException(status_code=400, detail="No messages to export.")
+
+    media_type = "application/pdf" if format == "pdf" else "text/html"
+    ext = "pdf" if format == "pdf" else "html"
+    filename = f"KSP-{session_id[:8]}.{ext}"
+
+    headers = {
+        "Content-Type": media_type,
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-Total-Messages": str(len(messages)),
+    }
+    return Response(status_code=200, headers=headers)
+
+
+@router.options("/api/chat/sessions/{session_id}/export")
+async def options_export_session_pdf(session_id: str, response: Response):
+    """
+    Return allowed HTTP methods and capabilities for chat session export (OPTIONS method).
+    """
+    response.headers["Allow"] = "POST, HEAD, OPTIONS"
+    response.headers["Access-Control-Allow-Methods"] = "POST, HEAD, OPTIONS"
+    return Response(status_code=200, headers=dict(response.headers))
+
+

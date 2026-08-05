@@ -18,7 +18,6 @@ stripped, without lowering the grounding bar on the retry itself.
 """
 import os
 import re
-import httpx
 from dotenv import load_dotenv
 
 from config.catalyst_token import get_access_token

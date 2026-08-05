@@ -17,13 +17,14 @@ Usage:
 """
 
 import asyncio
-import json
+import orjson
 import os
 import sys
 
-_here = os.path.dirname(os.path.abspath(__file__))
-if _here not in sys.path:
-    sys.path.insert(0, _here)
+_here = os.path.dirname(os.path.abspath(__file__))        # backend/tools/
+_backend_dir = os.path.dirname(_here)                      # backend/
+if _backend_dir not in sys.path:
+    sys.path.insert(0, _backend_dir)
 
 from dotenv import load_dotenv
 
@@ -258,7 +259,7 @@ async def check_rag():
                 print(f"  Response keys: {list(data.keys())}")
                 print(f"  Retrieved nodes: {len(data.get('retrieved_nodes', []))}")
                 print(f"\n  Raw response (first 500 chars):")
-                print(f"  {json.dumps(data, indent=2)[:500]}")
+                print(f"  {orjson.dumps(data, option=orjson.OPT_INDENT_2).decode()[:500]}")
             else:
                 print(f"  ✗ Error: {resp.text[:300]}")
     except Exception as e:

@@ -1,12 +1,34 @@
 """
 Enforces station-level row visibility on LLM-generated SQL before execution.
 Runs after generate_sql()/validate_sql() succeed, before execute_query().
-
-The LLM's output is never trusted as the actual security boundary -- this
-is a deterministic rewrite, not a prompt instruction.
+Accelerated with native C++20 compiled binary shared library (native_station_scope.so).
 """
+import os
 import re
+import sys
+import ctypes
 from auth.role_guard import get_scoped_unit_ids
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+_SO_PATH = os.path.join(_THIS_DIR, "native_station_scope", "native_station_scope.so")
+
+class _ClauseResult(ctypes.Structure):
+    _fields_ = [("clause_name", ctypes.c_void_p), ("offset", ctypes.c_int)]
+
+_native_scope_lib = None
+if os.path.exists(_SO_PATH):
+    try:
+        _native_scope_lib = ctypes.CDLL(_SO_PATH)
+        _native_scope_lib.find_top_level_clause_c.argtypes = [ctypes.c_char_p]
+        _native_scope_lib.find_top_level_clause_c.restype = _ClauseResult
+        _native_scope_lib.inject_scope_condition_c.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        _native_scope_lib.inject_scope_condition_c.restype = ctypes.c_void_p
+        _native_scope_lib.free_station_scope_string_c.argtypes = [ctypes.c_void_p]
+        _native_scope_lib.free_station_scope_string_c.restype = None
+    except Exception as e:
+        print(f"[FALLBACK] C++ Native Station Scope Engine: Could not load native_station_scope.so ({e}). Falling back to pure Python SQL AST parser.", file=sys.stderr)
+        _native_scope_lib = None
+
 
 SQL_KEYWORDS = (
     r"WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|STRAIGHT_JOIN|ON|GROUP|HAVING|"
@@ -56,9 +78,16 @@ def _employee_alias(sql: str) -> str | None:
 def _find_top_level_clause(sql: str) -> tuple[str | None, int]:
     """
     Find top-level WHERE or boundary clause (GROUP BY, HAVING, ORDER BY, LIMIT, UNION).
-    Ignores subqueries in parentheses and string literals.
-    Returns (clause_name, index) or (None, -1).
+    Uses C++ binary if available, with pure Python AST fallback.
     """
+    if _native_scope_lib:
+        res = _native_scope_lib.find_top_level_clause_c(sql.encode("utf-8"))
+        if res.clause_name:
+            clause = ctypes.string_at(res.clause_name).decode("utf-8")
+            if clause:
+                return clause, res.offset
+        return None, -1
+
     in_single = False
     in_double = False
     in_backtick = False
@@ -112,13 +141,6 @@ def _find_top_level_clause(sql: str) -> tuple[str | None, int]:
 
 
 def _compute_scope_disclaimer_needed(question: str, was_scoped: bool) -> bool:
-    """
-    Determines whether a scope disclosure disclaimer should be shown.
-    Returns True if:
-      - was_scoped is True (officer is restricted)
-      - user question contains a wide-scope keyword ("all cases", "statewide", etc.)
-      - user question DOES NOT contain first-person keywords ("my", "assigned to me")
-    """
     if not was_scoped or not question:
         return False
 
@@ -129,23 +151,17 @@ def _compute_scope_disclaimer_needed(question: str, was_scoped: bool) -> bool:
     return has_wide_scope and not has_first_person
 
 
-# CONTRACT
-# takes:  sql (str) — the LLM-generated SQL string, officer (dict) — authenticated officer's JWT payload, question (str) — natural language user question
-# returns: (tuple[str, bool, bool]) — (possibly-rewritten sql, was_scoped, scope_disclaimer_needed)
-# raises:  StationScopeError — when neither CaseMaster nor Employee alias can be located
 async def enforce_station_scope(sql: str, officer: dict, question: str = "") -> tuple[str, bool, bool]:
     """
     Returns (possibly-rewritten sql, was_scoped, scope_disclaimer_needed).
-    was_scoped is False only when the officer's role is unrestricted
-    (analyst/policymaker) -- nothing to inject in that case.
-    Raises StationScopeError if neither CaseMaster nor Employee alias can be located.
+    Uses C++ binary shared library (`native_station_scope.so`) for native performance.
     """
     scoped_ids = await get_scoped_unit_ids(officer)
     if scoped_ids is None:
         return sql, False, False
 
     if not scoped_ids:
-        scoped_ids = [-1]  # officer has no assigned station -- show nothing, not everything
+        scoped_ids = [-1]
 
     placeholders = ",".join(str(int(i)) for i in scoped_ids)
     employee_id = officer.get("EmployeeID") or officer.get("officer_id")
@@ -154,22 +170,28 @@ async def enforce_station_scope(sql: str, officer: dict, question: str = "") -> 
     emp_alias = _employee_alias(sql)
 
     if cm_alias:
-        # Check if PolicePersonID filter is present for assigned case protection (Rule 5)
         has_person_id_filter = bool(employee_id and re.search(r"\bPolicePersonID\s*=", sql, re.IGNORECASE))
         if has_person_id_filter:
             condition = f"({cm_alias}.PoliceStationID IN ({placeholders}) OR {cm_alias}.PolicePersonID = {int(employee_id)})"
         else:
             condition = f"{cm_alias}.PoliceStationID IN ({placeholders})"
     elif emp_alias:
-        # Rule 3: Secondary scoping on Employee.UnitID when querying Employee directly
         condition = f"{emp_alias}.UnitID IN ({placeholders})"
     else:
         raise StationScopeError(
             "Could not locate CaseMaster or Employee in generated SQL to apply station scope"
         )
-    # If the LLM already included the exact scoped condition/placeholders, don't duplicate it
+
     if placeholders in sql and (f"{emp_alias}.UnitID" in sql or f"{cm_alias}.PoliceStationID" in sql):
         return sql, True, False
+
+    if _native_scope_lib:
+        ptr = _native_scope_lib.inject_scope_condition_c(sql.encode("utf-8"), condition.encode("utf-8"))
+        if ptr:
+            rewritten = ctypes.string_at(ptr).decode("utf-8")
+            _native_scope_lib.free_station_scope_string_c(ptr)
+            disclaimer_needed = _compute_scope_disclaimer_needed(question, was_scoped=True)
+            return rewritten, True, disclaimer_needed
 
     clause_name, idx = _find_top_level_clause(sql)
 

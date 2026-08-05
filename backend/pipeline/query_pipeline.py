@@ -19,7 +19,8 @@ import os
 import time
 import re
 import hashlib
-import json
+import orjson
+from typing import Any
 from dataclasses import dataclass, field
 
 from pipeline.rule_engine import try_rule_response
@@ -73,7 +74,7 @@ def get_pipeline_cache_key(question: str, history: list[dict] | None, officer: d
     hist_part = ""
     if history:
         clean_hist = [{"role": h.get("role"), "content": h.get("content")} for h in history if isinstance(h, dict)]
-        hist_part = json.dumps(clean_hist, sort_keys=True)
+        hist_part = orjson.dumps(clean_hist, option=orjson.OPT_SORT_KEYS).decode()
     off_part = ""
     if officer:
         off_part = f"{officer.get('unit_id')}-{officer.get('role')}"
@@ -81,13 +82,49 @@ def get_pipeline_cache_key(question: str, history: list[dict] | None, officer: d
     return hashlib.md5(combined.encode("utf-8")).hexdigest()
 
 
-# Load KB document IDs once eagerly at module load time to avoid sync file operations on request path.
-_kb_doc_ids_cache = [
-    d.strip() for d in os.getenv("KB_DOCUMENT_IDS", "").split(",") if d.strip()
-]
+# KB document IDs — sourced from Zoho NoSQL (key "KB_DOC_IDS") so that uploading
+# new documents to the Catalyst KB and running kb_sync.py is enough to propagate
+# the new IDs to all running instances without a redeploy or .env change.
+# Falls back to KB_DOCUMENT_IDS in .env if NoSQL is unreachable at startup.
+_kb_doc_ids_cache: list[str] = []
+_kb_doc_ids_loaded: bool = False
 
-def _get_kb_document_ids() -> list[str]:
+
+async def _get_kb_document_ids() -> list[str]:
+    """
+    Fetch KB document IDs from Zoho NoSQL on first call; return cached list
+    on subsequent calls. Thread-safe via Python's GIL (single-threaded async).
+    Falls back to KB_DOCUMENT_IDS env var if NoSQL fetch fails.
+    """
+    global _kb_doc_ids_cache, _kb_doc_ids_loaded
+    if _kb_doc_ids_loaded:
+        return _kb_doc_ids_cache
+
+    try:
+        from db.nosql_client import get_document as nosql_get
+        from config.settings import get as cfg_get
+        table = cfg_get("NOSQL_KNOWLEDGE_TABLE")
+        row = await nosql_get(table, "KB_DOC_IDS")
+        if row and row.get("doc_ids"):
+            ids_str = row["doc_ids"]
+            _kb_doc_ids_cache = [d.strip() for d in ids_str.split(",") if d.strip()]
+            _log(f"KB_DOC_IDS loaded from NoSQL: {len(_kb_doc_ids_cache)} document(s)")
+            _kb_doc_ids_loaded = True
+            return _kb_doc_ids_cache
+    except Exception as e:
+        _log(f"KB_DOC_IDS NoSQL fetch failed (using .env fallback): {e}")
+
+    # .env fallback — used when NoSQL is unreachable or KB_DOC_IDS record missing
+    _kb_doc_ids_cache = [
+        d.strip() for d in os.getenv("KB_DOCUMENT_IDS", "").split(",") if d.strip()
+    ]
+    _kb_doc_ids_loaded = True
+    if _kb_doc_ids_cache:
+        _log(f"KB_DOC_IDS loaded from .env fallback: {len(_kb_doc_ids_cache)} document(s)")
+    else:
+        _log("WARNING: KB_DOC_IDS is empty — RAG will not retrieve any documents")
     return _kb_doc_ids_cache
+
 
 
 # CONTRACT
@@ -108,6 +145,11 @@ class PipelineResponse:
     error: str | None = None
     suggested_follow_ups: list[str] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
+    provenance: dict[str, Any] = field(default_factory=dict)
+    degraded_mode: bool = False
+    fallback_reason: str | None = None
+
+STRICT_DEVELOPMENT_MODE = os.getenv("STRICT_DEVELOPMENT_MODE", "false").lower() in ("true", "1", "yes")
 
 
 _GENERIC_DB_ERROR = "I couldn't run that query. Try rephrasing."
@@ -304,7 +346,7 @@ async def _fallback_rag_direct(
     fallback_type: str,
 ) -> PipelineResponse:
     try:
-        rag_session = RagSession(document_ids=_get_kb_document_ids(), history=history)
+        rag_session = RagSession(document_ids=await _get_kb_document_ids(), history=history)
         rag_result = await rag_session.ask(question)
     except Exception as e:
         _log(f"RAG fallback attempt failed ({fallback_type}): {e}")
@@ -368,6 +410,136 @@ async def run_pipeline(
         _log(f"Pipeline completed in {elapsed:.1f}s — COMPARISON INTERCEPT")
         return response
 
+    # AI Knowledge Layer & Intent Router (ENTITY_CENTRIC & SEMANTIC Fast-Paths)
+    try:
+        from pipeline.intent_router import IntentRouter, IntentType
+        from db.knowledge_store import default_knowledge_store
+        from db.vector_store import default_vector_store
+        from pipeline.indexers import case_indexer
+        from pipeline.observability import metrics_collector, StageLatencyBreakdown
+
+        t_router_start = time.monotonic()
+        classification = IntentRouter.classify(question, history)
+        t_router_end = time.monotonic()
+        router_ms = (t_router_end - t_router_start) * 1000.0
+
+        if classification.intent == IntentType.ENTITY_CENTRIC and classification.entity_id:
+            _log(f"IntentRouter matched ENTITY_CENTRIC for entity_id '{classification.entity_id}'")
+            t_ret_start = time.monotonic()
+            try:
+                doc_data = await default_knowledge_store.get_document("CASE", classification.entity_id)
+                if not doc_data:
+                    doc = await case_indexer.reindex_case(classification.entity_id)
+                    if doc:
+                        doc_data = doc.to_dict()
+            except Exception as e:
+                if STRICT_DEVELOPMENT_MODE:
+                    _log(f"[STRICT MODE] KnowledgeStore failure on entity '{classification.entity_id}': {e}")
+                    raise
+                _log(f"[DEGRADED FALLBACK] KnowledgeStore unavailable: {e}")
+                metrics_collector.record_degraded_fallback("KnowledgeStore", f"get_document failure for {classification.entity_id}", e)
+                response.degraded_mode = True
+                response.fallback_reason = f"KnowledgeStore unavailable: {e}"
+                doc_data = None
+
+            t_ret_end = time.monotonic()
+            retrieval_ms = (t_ret_end - t_ret_start) * 1000.0
+
+            if doc_data:
+                officer_unit = officer.get("unit_id") if officer else None
+                doc_station = doc_data.get("station_id")
+                if officer and officer.get("role") in ("investigator", "supervisor") and doc_station and officer_unit and doc_station != officer_unit:
+                    _log(f"Station scope restricted for officer unit {officer_unit} attempting to access station {doc_station}")
+                else:
+                    response.answer_text = doc_data.get("summary_text") or f"Case document for FIR {classification.entity_id}"
+                    response.sql_generated = "-- Entity-Centric Knowledge Layer Lookup (0 SQL JOINs)"
+                    response.provenance = {
+                        "documents_used": [doc_data.get("entity_id")],
+                        "document_versions": [doc_data.get("version", 1)],
+                        "prompt_version": doc_data.get("prompt_version", "v1.0"),
+                        "last_indexed": doc_data.get("updated_at"),
+                        "station_id": doc_data.get("station_id"),
+                        "confidence_score": classification.confidence
+                    }
+                    total_ms = (time.monotonic() - start) * 1000.0
+                    
+                    breakdown = StageLatencyBreakdown(
+                        router_ms=router_ms,
+                        retrieval_ms=retrieval_ms,
+                        llm_inference_ms=0.0,
+                        total_end_to_end_ms=total_ms
+                    )
+                    metrics_collector.record_stage_breakdown(question, breakdown)
+
+                    _log(f"Pipeline completed in {total_ms/1000.0:.2f}s — KNOWLEDGE LAYER ENTITY_CENTRIC (0 JOINs)")
+                    if cache_key and not response.error:
+                        _pipeline_cache.put(cache_key, response)
+                    return response
+
+        elif classification.intent == IntentType.SEMANTIC:
+            _log(f"IntentRouter matched SEMANTIC route for question '{question[:40]}'")
+            t_ret_start = time.monotonic()
+            officer_unit = officer.get("unit_id") if (officer and officer.get("role") in ("investigator", "supervisor")) else None
+            try:
+                similar_matches = await default_vector_store.search_similar_cases(question, station_id=officer_unit, limit=3)
+            except Exception as e:
+                if STRICT_DEVELOPMENT_MODE:
+                    _log(f"[STRICT MODE] VectorStore failure on query '{question[:40]}': {e}")
+                    raise
+                _log(f"[DEGRADED FALLBACK] VectorStore unavailable: {e}")
+                metrics_collector.record_degraded_fallback("VectorStore", "search_similar_cases failure", e)
+                response.degraded_mode = True
+                response.fallback_reason = f"VectorStore unavailable: {e}"
+                similar_matches = []
+            t_ret_end = time.monotonic()
+            retrieval_ms = (t_ret_end - t_ret_start) * 1000.0
+
+            if similar_matches:
+                top_score = similar_matches[0]["score"]
+                CONFIDENCE_THRESHOLD = 0.15
+
+                match_summaries = [f"• [{m['document'].get('entity_id')}] {m['document'].get('summary_text')}" for m in similar_matches]
+                
+                if top_score >= CONFIDENCE_THRESHOLD:
+                    response.answer_text = f"Found {len(similar_matches)} similar cases based on modus operandi:\n\n" + "\n\n".join(match_summaries)
+                else:
+                    response.answer_text = (
+                        "I found partial information but am not sufficiently confident to make a definitive match.\n\n"
+                        "Here are the related cases and evidence for officer review:\n\n" + "\n\n".join(match_summaries)
+                    )
+
+                response.sql_generated = "-- Semantic Vector Similarity Search Lookup"
+                response.provenance = {
+                    "documents_used": [m["document"].get("entity_id") for m in similar_matches],
+                    "document_versions": [m["document"].get("version", 1) for m in similar_matches],
+                    "confidence_scores": [m["score"] for m in similar_matches],
+                    "top_confidence": top_score,
+                    "confidence_threshold": CONFIDENCE_THRESHOLD,
+                    "search_type": "vector_cosine_similarity"
+                }
+                total_ms = (time.monotonic() - start) * 1000.0
+
+                breakdown = StageLatencyBreakdown(
+                    router_ms=router_ms,
+                    retrieval_ms=retrieval_ms,
+                    llm_inference_ms=0.0,
+                    total_end_to_end_ms=total_ms
+                )
+                metrics_collector.record_stage_breakdown(question, breakdown)
+
+                _log(f"Pipeline completed in {total_ms/1000.0:.2f}s — SEMANTIC VECTOR SEARCH")
+                if cache_key and not response.error:
+                    _pipeline_cache.put(cache_key, response)
+                return response
+    except Exception as ie:
+        if STRICT_DEVELOPMENT_MODE:
+            _log(f"[STRICT MODE] KnowledgeStore / IntentRouter exception: {ie}")
+            raise
+        _log(f"[DEGRADED FALLBACK] IntentRouter / KnowledgeStore lookup warning: {ie}")
+        metrics_collector.record_degraded_fallback("IntentRouter", "Fast-path lookup exception", ie)
+        response.degraded_mode = True
+        response.fallback_reason = f"IntentRouter / KnowledgeStore exception: {ie}"
+
     # Narrative keyword direct route
     NARRATIVE_KEYWORDS = (
         "summarize", "summarise", "narrative", "describe how",
@@ -377,7 +549,7 @@ async def run_pipeline(
     if any(kw in question.lower() for kw in NARRATIVE_KEYWORDS):
         _log("Narrative keyword detected -- routing directly to RAG")
         try:
-            rag_session = RagSession(document_ids=_get_kb_document_ids(), history=history)
+            rag_session = RagSession(document_ids=await _get_kb_document_ids(), history=history)
             rag_result = await rag_session.ask(question)
         except Exception as e:
             _log(f"Narrative-keyword RAG attempt failed: {e}")
@@ -435,7 +607,7 @@ async def run_pipeline(
     except LLMError as e:
         _log(f"sql generation LLM error: {e} -- trying RAG before hard failure")
         try:
-            rag_session = RagSession(document_ids=_get_kb_document_ids(), history=history)
+            rag_session = RagSession(document_ids=await _get_kb_document_ids(), history=history)
             rag_result = await rag_session.ask(question)
         except Exception as rag_e:
             _log(f"RAG fallback attempt failed: {rag_e}")
@@ -552,7 +724,7 @@ async def run_pipeline(
     if not results:
         _log("SQL returned 0 rows -- trying RAG before accepting empty result")
         try:
-            rag_session = RagSession(document_ids=_get_kb_document_ids(), history=history)
+            rag_session = RagSession(document_ids=await _get_kb_document_ids(), history=history)
             rag_result = await rag_session.ask(question)
         except Exception as e:
             _log(f"Empty-results RAG attempt failed: {e!r}")

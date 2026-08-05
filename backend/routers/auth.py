@@ -1,18 +1,20 @@
 """
 Authentication routes. /api/auth/login issues JWTs that protect every other
 route via auth.simple_auth.get_current_officer.
+Integrates reCAPTCHA token verification & Catalyst Cache login protection.
 """
 
 import sys
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from auth.login_rate_limiter import check_login_attempt, reset_login_attempts
+from auth.login_rate_limiter import check_login_attempt, record_failed_attempt, reset_login_attempts
+from auth.captcha_verifier import verify_recaptcha_token
 from auth.simple_auth import login
 from llm.client import ping_model
-from voice.zia_voice import ping_voice
+from zia.zia_service import ping_zia
 
 router = APIRouter()
 
@@ -20,6 +22,7 @@ router = APIRouter()
 class LoginRequest(BaseModel):
     badge_number: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=128)
+    recaptcha_token: str | None = Field(None, description="Google reCAPTCHA token when required")
 
 
 class OfficerInfo(BaseModel):
@@ -38,52 +41,63 @@ class LoginResponse(BaseModel):
     officer: OfficerInfo
 
 
-# CONTRACT
-# takes:  msg (str) — message to log
-# returns: nothing
-# raises:  nothing
 def _log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
 @router.post("/api/auth/login", response_model=LoginResponse)
-async def login_route(request: LoginRequest) -> LoginResponse:
+async def login_route(payload: LoginRequest, req: Request) -> LoginResponse:
     """
     Validate credentials and issue a JWT.
 
-    Rate limited per badge number (10 attempts / 15 min — see
-    auth/login_rate_limiter.py) BEFORE the credential check runs, so brute
-    forcing a specific officer's password is capped regardless of source IP.
-    This endpoint is exempt from the station-wide limiter (main.py) since
-    there's no JWT yet to read a station id from.
-
-    HTTP 401 on bad credentials, HTTP 429 when the badge number has exceeded
-    its attempt budget. Other exceptions surface as HTTP 500 from FastAPI's
-    default handler — those would be infrastructure errors (DB down).
+    Rate limited per (Client IP + Badge Number) via Catalyst Cache segment.
+    Requires reCAPTCHA token after 3 failed attempts; hard lockout after 10.
     """
-    limit_result = check_login_attempt(request.badge_number)
+    # Extract client IP
+    client_ip = req.headers.get("x-forwarded-for") or (req.client.host if req.client else "127.0.0.1")
+    if "," in client_ip:
+        client_ip = client_ip.split(",")[0].strip()
+
+    limit_result = await check_login_attempt(client_ip, payload.badge_number)
     if not limit_result.allowed:
         raise HTTPException(
             status_code=429,
-            detail="Too many login attempts. Please try again later.",
+            detail="Too many failed login attempts. Account temporarily locked.",
             headers={"Retry-After": str(limit_result.retry_after_seconds)},
         )
 
+    if limit_result.captcha_required:
+        if not payload.recaptcha_token:
+            raise HTTPException(
+                status_code=400,
+                detail="CAPTCHA verification required due to recent failed login attempts.",
+                headers={"X-Captcha-Required": "true"},
+            )
+        valid = await verify_recaptcha_token(payload.recaptcha_token)
+        if not valid:
+            raise HTTPException(
+                status_code=400,
+                detail="reCAPTCHA verification failed. Please try again.",
+                headers={"X-Captcha-Required": "true"},
+            )
+
     try:
-        result = await login(request.badge_number, request.password)
-    except HTTPException:
-        # Already a clean 401 from the auth layer.
-        raise
+        result = await login(payload.badge_number, payload.password)
+    except HTTPException as http_ex:
+        await record_failed_attempt(client_ip, payload.badge_number)
+        raise http_ex
     except Exception as e:
+        await record_failed_attempt(client_ip, payload.badge_number)
         _log(f"login_route unexpected error: {e}")
         raise HTTPException(status_code=503, detail="Login service unavailable.")
 
-    reset_login_attempts(request.badge_number)
+    # Successful login: clear failure counter in Catalyst Cache
+    await reset_login_attempts(client_ip, payload.badge_number)
 
     # Pre-warm LLM models and Zia voice services non-blockingly (fire-and-forget)
     asyncio.create_task(ping_model("MODEL_SQL"))
     asyncio.create_task(ping_model("MODEL_ANSWER"))
-    asyncio.create_task(ping_voice())
+    asyncio.create_task(ping_zia())
 
     return LoginResponse(
         access_token=result["access_token"],
@@ -93,8 +107,4 @@ async def login_route(request: LoginRequest) -> LoginResponse:
 
 @router.post("/api/auth/logout")
 async def logout_route() -> dict:
-    """
-    Stateless logout — the frontend simply drops the token. We respond 200
-    so the client has a single happy path.
-    """
     return {"message": "Logged out successfully."}

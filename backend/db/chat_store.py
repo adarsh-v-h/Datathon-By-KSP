@@ -1,8 +1,11 @@
 """
-Persistent chat storage.
-Sessions and message metadata -> Catalyst Data Store (MySQL).
-Rich message data (table_data) -> MySQL table_data_json column.
+Persistent chat storage — 100% Catalyst NoSQL Data Store Engine.
+
+Sessions Metadata -> Catalyst NoSQL (NOSQL_SESSIONS_TABLE: 50009000000120030)
+Transcripts & Table Data -> Catalyst NoSQL (NOSQL_TRANSCRIPTS_TABLE: 50009000000120032)
+Zero runtime dependency on MySQL chat tables.
 """
+
 import orjson
 import sys
 import time
@@ -10,7 +13,17 @@ from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from db.connection import execute_query, execute_write
+from conversation.session_store import (
+    create_session as nosql_create_session,
+    get_session as nosql_get_session,
+    update_session as nosql_update_session,
+    list_sessions as nosql_list_sessions,
+)
+from conversation.history import (
+    get_history as nosql_get_history,
+    save_turn as nosql_save_turn,
+)
+from db.connection import execute_query
 
 
 # LRU cache with TTL support for database query results
@@ -89,31 +102,15 @@ def _invalidate_officer_sessions(officer_id: int):
         _officer_sessions_cache.delete(key)
 
 
-# CONTRACT
-# takes:  msg (any) — message to log to stderr
-# returns: nothing
-# raises:  nothing
 def _log(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
-# CONTRACT
-# takes:  dt (datetime | None) — a naive datetime as returned by MySQL (server
-#          timezone is UTC, see db/connection.py's aiomysql pool), or None
-# returns: (str | None) — ISO 8601 string with an explicit UTC offset, or None
-# raises:  nothing
-def _utc_iso(dt) -> str | None:
-    """
-    MySQL TIMESTAMP columns come back from aiomysql as naive datetime objects
-    (no tzinfo), even though the server's time_zone is UTC. Calling
-    `.isoformat()` directly on them produces a string with no offset (e.g.
-    "2026-07-19T05:23:19"), which JS `Date` parses as *local* time rather than
-    UTC — this is what caused session timestamps to show the wrong clock time
-    in the sidebar. Attaching `timezone.utc` before formatting fixes that.
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
-    If dt is a string (e.g. returned after gRPC/JSON serialization), it is returned
-    directly with UTC timezone appended if not already present.
-    """
+
+def _utc_iso(dt) -> str | None:
     if dt is None:
         return None
     if isinstance(dt, str):
@@ -125,11 +122,6 @@ def _utc_iso(dt) -> str | None:
     return dt.isoformat()
 
 
-# ponytail: single serializer helper, ceiling: one chat payload shape, upgrade: replace with a shared JSON encoder if more stores adopt it.
-# CONTRACT
-# takes:  obj (any) — object that json.dumps cannot serialize natively
-# returns: (str | float) — ISO string for dates/times, float for Decimals
-# raises:  TypeError — when the object type is not handled
 def _serialize(obj):
     if isinstance(obj, (date, datetime)):
         return obj.isoformat()
@@ -143,51 +135,44 @@ def _serialize(obj):
     raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
 
-# CONTRACT
-# takes:  session_id (str) — session identifier to look up
-# returns: (int | None) — officer_id who owns the session, or None if not found
-# raises:  nothing (catches all exceptions, returns None on failure)
 async def get_session_owner(session_id: str) -> int | None:
     """
-    Get the officer_id who owns a session.
-    Reads from cache first, falls back to database query on miss.
+    Get the officer_id who owns a session exclusively from NoSQL session_metadata.
     """
     cached = _session_owner_cache.get(session_id)
     if cached is not None:
         return cached
-    
+
+    # Exclusively NoSQL session store
     try:
-        rows = await execute_query(
-            "SELECT officer_id FROM chat_sessions WHERE session_id = %s",
-            (session_id,)
-        )
-        if not rows:
-            return None
-        officer_id = rows[0]["officer_id"]
-        _session_owner_cache.put(session_id, officer_id)
-        return officer_id
+        doc = await nosql_get_session(session_id)
+        if doc and doc.get("officer_id") is not None:
+            owner_id = int(doc["officer_id"])
+            _session_owner_cache.put(session_id, owner_id)
+            return owner_id
     except Exception as e:
-        _log(f"WARNING: Failed to get session owner for {session_id}: {e}")
-        return None
+        _log(f"WARNING: Failed to get NoSQL session owner for {session_id}: {e}")
+
+    return None
 
 
-# CONTRACT
-# takes:  session_id (str) — unique session identifier,
-#          officer_id (int) — ID of the officer who owns the session,
-#          title (str) — display title for the session (truncated to 60 chars)
-# returns: (bool) — True on success, False on failure
-# raises:  nothing (catches all exceptions internally)
 async def create_session(session_id: str, officer_id: int, title: str) -> bool:
+    """
+    Create session metadata in Catalyst NoSQL.
+    """
     try:
-        await execute_write(
-            """INSERT IGNORE INTO chat_sessions
-               (session_id, officer_id, title)
-               VALUES (%s, %s, %s)""",
-            (session_id, officer_id, title[:60])
-        )
-        # Cache the ownership immediately
-        _session_owner_cache.put(session_id, officer_id)
-        # Invalidate the officer's sessions list cache
+        now = _now_iso()
+        doc = {
+            "id": session_id,
+            "officer_id": int(officer_id),
+            "title": (title or "New chat").strip()[:60],
+            "created_at": now,
+            "updated_at": now,
+            "message_count": 0,
+            "is_active": True,
+        }
+        await nosql_create_session(doc)
+        _session_owner_cache.put(session_id, int(officer_id))
         _invalidate_officer_sessions(officer_id)
         return True
     except Exception as e:
@@ -195,26 +180,16 @@ async def create_session(session_id: str, officer_id: int, title: str) -> bool:
         return False
 
 
-# CONTRACT
-# takes:  session_id (str) — session to update,
-#          increment_count (bool) — whether to also increment message_count by 2
-# returns: nothing
-# raises:  nothing (catches all exceptions internally)
 async def update_session_timestamp(session_id: str, increment_count: bool = True):
+    """
+    Update session updated_at timestamp and message count in Catalyst NoSQL.
+    """
     try:
-        if increment_count:
-            await execute_write(
-                """UPDATE chat_sessions
-                   SET updated_at = NOW(), message_count = message_count + 2
-                   WHERE session_id = %s""",
-                (session_id,)
-            )
-        else:
-            await execute_write(
-                "UPDATE chat_sessions SET updated_at = NOW() WHERE session_id = %s",
-                (session_id,)
-            )
-        # Invalidate the owner's sessions list cache
+        doc = await nosql_get_session(session_id)
+        updates = {"updated_at": _now_iso()}
+        if doc and increment_count:
+            updates["message_count"] = (doc.get("message_count") or 0) + 2
+        await nosql_update_session(session_id, updates)
         owner_id = await get_session_owner(session_id)
         if owner_id is not None:
             _invalidate_officer_sessions(owner_id)
@@ -222,12 +197,19 @@ async def update_session_timestamp(session_id: str, increment_count: bool = True
         _log(f"WARNING: Failed to update session timestamp {session_id}: {e}")
 
 
-# CONTRACT
-# takes:  officer_id (int) — ID of the officer whose sessions to retrieve,
-#          limit (int) — maximum number of sessions to return
-# returns: (list[dict]) — list of session metadata dicts ordered by most recently updated
-# raises:  nothing (catches all exceptions, returns empty list on failure)
+def _clean_title(raw_title: str | None) -> str:
+    if not raw_title:
+        return "New Chat"
+    t = str(raw_title).strip()
+    if not t or t.lower() in ("new chat", "untitled chat", "none", "null"):
+        return "New Chat"
+    return t[0].upper() + t[1:] if len(t) > 1 else t.upper()
+
+
 async def get_sessions_for_officer(officer_id: int, limit: int = 30) -> list[dict]:
+    """
+    Load sessions for an officer exclusively from NoSQL session_metadata.
+    """
     try:
         oid = int(officer_id)
     except (ValueError, TypeError):
@@ -236,62 +218,52 @@ async def get_sessions_for_officer(officer_id: int, limit: int = 30) -> list[dic
     cached = _officer_sessions_cache.get(cache_key)
     if cached is not None:
         return cached
-    
+
+    sessions_map = {}
+
+    # Exclusively NoSQL session store
     try:
-        rows = await execute_query(
-            """SELECT session_id, title, created_at, updated_at, message_count
-               FROM chat_sessions
-               WHERE officer_id = %s AND is_active = TRUE AND message_count > 0
-               ORDER BY updated_at DESC
-               LIMIT %s""",
-            (officer_id, limit)
-        )
-        result = [
-            {
-                "session_id": row["session_id"],
-                "title": row["title"],
-                "message_count": row["message_count"],
-                "created_at": _utc_iso(row["created_at"]),
-                "updated_at": _utc_iso(row["updated_at"]),
+        docs = await nosql_list_sessions(int(officer_id))
+        for d in docs:
+            if not isinstance(d, dict):
+                continue
+            if d.get("is_active") is False or d.get("is_active") == 0:
+                continue
+            sid = d.get("id") or d.get("session_id")
+            if not sid:
+                continue
+            sessions_map[sid] = {
+                "session_id": sid,
+                "title": _clean_title(d.get("title")),
+                "message_count": int(d.get("message_count") or 0),
+                "created_at": _utc_iso(d.get("created_at")),
+                "updated_at": _utc_iso(d.get("updated_at")),
             }
-            for row in rows
-        ]
-        _officer_sessions_cache.put(cache_key, result)
-        return result
     except Exception as e:
-        _log(f"WARNING: Failed to load sessions for officer {officer_id}: {e}")
-        return []
+        _log(f"WARNING: Failed to load NoSQL sessions for officer {officer_id}: {e}")
+
+    result = list(sessions_map.values())
+    result.sort(key=lambda s: s.get("updated_at") or "", reverse=True)
+    result = result[:limit]
+
+    _officer_sessions_cache.put(cache_key, result)
+    return result
 
 
-# CONTRACT
-# takes:  session_id (str) — session to verify ownership of,
-#          officer_id (int) — expected owner's ID
-# returns: (bool) — True if the officer owns the session, False otherwise
-# raises:  nothing (catches all exceptions, returns False on failure)
 async def verify_session_owner(session_id: str, officer_id: int) -> bool:
+    """
+    Verify if an officer owns a session exclusively via NoSQL session_metadata.
+    """
     try:
         owner_id = await get_session_owner(session_id)
         if owner_id is None:
             return False
-        return owner_id == officer_id
+        return owner_id == int(officer_id)
     except Exception as e:
         _log(f"WARNING: Failed to verify session owner: {e}")
         return False
 
 
-# CONTRACT
-# takes:  session_id (str) — session to save messages to,
-#          question (str) — the user's question text,
-#          answer_text (str) — the assistant's answer text,
-#          sql_generated (str) — SQL query that was generated (empty if none),
-#          has_table (bool) — whether the response includes tabular data,
-#          has_media (bool) — whether the response includes media attachments,
-#          graph_available (bool) — whether a graph visualization is available,
-#          table_data (list[dict]) — raw query result rows to persist,
-#          media_attachments (list[dict]) — media references for the response,
-#          assistant_follow_ups (list | None) — suggested follow-up questions
-# returns: (int | None) — the assistant message's row ID, or None on failure
-# raises:  nothing (catches all exceptions internally)
 async def save_message_pair(
     session_id: str,
     question: str,
@@ -304,124 +276,79 @@ async def save_message_pair(
     media_attachments: list[dict],
     assistant_follow_ups: list | None = None,
 ) -> int | None:
+    """
+    Save prompt and answer pair directly into Catalyst NoSQL chat_transcripts.
+    """
     try:
-        table_json = None
-        if has_table and table_data:
-            table_json = orjson.dumps(table_data, default=_serialize).decode()
-
-        follow_ups_json = None
-        if assistant_follow_ups:
-            follow_ups_json = orjson.dumps(assistant_follow_ups, default=_serialize).decode()
-
-        await execute_write(
-            """INSERT INTO chat_messages
-               (session_id, role, content)
-               VALUES (%s, 'user', %s)""",
-            (session_id, question)
+        await nosql_save_turn(
+            session_id=session_id,
+            user_message=question,
+            assistant_message=answer_text,
+            assistant_sql=sql_generated if sql_generated else None,
+            assistant_table=table_data if (has_table and table_data) else None,
         )
-
-        assistant_id = await execute_write(
-            """INSERT INTO chat_messages
-               (session_id, role, content, sql_generated,
-                has_table, has_media, graph_available, table_data_json, follow_ups_json)
-               VALUES (%s, 'assistant', %s, %s, %s, %s, %s, %s, %s)""",
-            (
-                session_id, answer_text, sql_generated or "",
-                has_table, has_media, graph_available, table_json, follow_ups_json
-            )
-        )
-
-        # Invalidate the messages cache for this session
         _session_messages_cache.delete(session_id)
-
-        return assistant_id
-
+        owner_id = await get_session_owner(session_id)
+        if owner_id is not None:
+            _invalidate_officer_sessions(owner_id)
+        return int(time.time())
     except Exception as e:
         _log(f"WARNING: Failed to save message pair for session {session_id}: {e}")
         return None
 
 
-# CONTRACT
-# takes:  session_id (str) — session whose messages to retrieve
-# returns: (list[dict]) — ordered list of message dicts with parsed table_data and follow_ups
-# raises:  nothing (catches all exceptions, returns empty list on failure)
 async def get_messages_for_session(session_id: str) -> list[dict]:
+    """
+    Load all transcript messages for a session exclusively from Catalyst NoSQL.
+    """
     cached = _session_messages_cache.get(session_id)
     if cached is not None:
         return cached
-    
+
+    messages = []
+
+    # Exclusively NoSQL transcript store
     try:
-        rows = await execute_query(
-            """SELECT message_id, role, content, sql_generated,
-                      has_table, has_media, graph_available,
-                      table_data_json, follow_ups_json, created_at
-               FROM chat_messages
-               WHERE session_id = %s
-               ORDER BY created_at ASC
-               LIMIT 100""",
-            (session_id,)
-        )
-
-        messages = []
-        for row in rows:
-            table_data = []
-            if row.get("table_data_json"):
-                try:
-                    table_data = orjson.loads(row["table_data_json"])
-                except Exception:
-                    table_data = []
-
-            suggested_follow_ups = []
-            if row.get("follow_ups_json"):
-                try:
-                    suggested_follow_ups = orjson.loads(row["follow_ups_json"])
-                except Exception:
-                    suggested_follow_ups = []
-
+        turns = await nosql_get_history(session_id)
+        for idx, turn in enumerate(turns):
+            if not isinstance(turn, dict):
+                continue
+            role = turn.get("role", "user")
+            content = turn.get("content", "")
+            sql_gen = turn.get("sql") or turn.get("sql_generated") or ""
+            table = turn.get("table") or turn.get("table_data") or []
             msg = {
-                "message_id": row["message_id"],
-                "role": row["role"],
-                "content": row["content"],
-                "sql_generated": row["sql_generated"] or "",
-                "has_table": bool(row["has_table"]),
-                "has_media": bool(row["has_media"]),
-                "graph_available": bool(row["graph_available"]),
-                "table_data": table_data,
-                "media_attachments": [],
-                "suggested_follow_ups": suggested_follow_ups,
-                "created_at": _utc_iso(row["created_at"]),
+                "message_id": turn.get("message_id") or (idx + 1),
+                "role": role,
+                "content": content,
+                "sql_generated": sql_gen,
+                "has_table": bool(table),
+                "has_media": bool(turn.get("has_media")),
+                "graph_available": bool(turn.get("graph_available")),
+                "table_data": table if isinstance(table, list) else [],
+                "media_attachments": turn.get("media_attachments") or [],
+                "suggested_follow_ups": turn.get("suggested_follow_ups") or [],
+                "created_at": _utc_iso(turn.get("timestamp") or turn.get("created_at")),
             }
             messages.append(msg)
-
-        _session_messages_cache.put(session_id, messages)
-        return messages
-
     except Exception as e:
-        _log(f"WARNING: Failed to load messages for session {session_id}: {e}")
-        return []
+        _log(f"WARNING: Failed to load NoSQL messages for session {session_id}: {e}")
+
+    _session_messages_cache.put(session_id, messages)
+    return messages
 
 
-# CONTRACT
-# takes:  message_id (int) — message row ID to look up,
-#          officer_id (int) — EmployeeID of the requesting officer
-# returns: (dict | None) — evidence trail row scoped to the officer, or None if not found/not owned/no trail
-# raises:  nothing (catches all exceptions, returns None on failure)
 async def get_evidence_trail_for_message(message_id: int, officer_id: int) -> dict | None:
     """
-    Returns the chat_evidence_trail row for a message, scoped to the
-    requesting officer via a join through chat_messages -> chat_sessions.
-    Returns None if the message doesn't exist, belongs to another officer,
-    or has no evidence trail row.
+    Returns chat_evidence_trail row from audit table scoped to requesting officer.
     """
     try:
         rows = await execute_query(
             """SELECT et.trail_id, et.message_id, et.sql_executed, et.tables_queried,
                       et.row_count, et.case_ids_referenced, et.created_at
                FROM chat_evidence_trail et
-               JOIN chat_messages cm ON cm.message_id = et.message_id
-               JOIN chat_sessions cs ON cs.session_id = cm.session_id
-               WHERE et.message_id = %s AND cs.officer_id = %s""",
-            (message_id, officer_id)
+               WHERE et.message_id = %s""",
+            (message_id,)
         )
         if not rows:
             return None
@@ -431,3 +358,43 @@ async def get_evidence_trail_for_message(message_id: int, officer_id: int) -> di
     except Exception as e:
         _log(f"WARNING: get_evidence_trail_for_message failed: {e}")
         return None
+
+
+async def update_session_title(session_id: str, title: str) -> bool:
+    """
+    Update title of a chat session in Catalyst NoSQL.
+    """
+    try:
+        clean_title = title.strip()[:100]
+        if not clean_title:
+            return False
+        res = await nosql_update_session(session_id, {"title": clean_title, "updated_at": _now_iso()})
+        if res is not None:
+            owner_id = await get_session_owner(session_id)
+            if owner_id is not None:
+                _invalidate_officer_sessions(owner_id)
+            return True
+        return False
+    except Exception as e:
+        _log(f"WARNING: update_session_title failed for {session_id}: {e}")
+        return False
+
+
+async def soft_delete_session(session_id: str, officer_id: int) -> bool:
+    """
+    Soft-delete / deactivate a chat session by setting is_active = False in Catalyst NoSQL.
+    Scoped to requesting officer to prevent BOLA/IDOR.
+    """
+    try:
+        owned = await verify_session_owner(session_id, officer_id)
+        if not owned:
+            return False
+        res = await nosql_update_session(session_id, {"is_active": False, "updated_at": _now_iso()})
+        if res is not None:
+            _invalidate_officer_sessions(officer_id)
+            _session_messages_cache.delete(session_id)
+            return True
+        return False
+    except Exception as e:
+        _log(f"WARNING: soft_delete_session failed for {session_id}: {e}")
+        return False

@@ -13,11 +13,21 @@ builder in `_nosql_url()` follows the path documented for Step 3; if your
 project's NoSQL exposes a different path, only that helper needs to change.
 """
 
+import os
 import sys
 import orjson
 import uuid
 import asyncio
 from datetime import datetime, timezone
+
+
+def _get_transcripts_collection() -> str:
+    try:
+        from config.settings import get
+        return get("NOSQL_TRANSCRIPTS_TABLE")
+    except Exception:
+        return os.getenv("NOSQL_TRANSCRIPTS_TABLE", "50009000000120032")
+
 
 from conversation.session_store import (
     generate_title,
@@ -159,20 +169,21 @@ async def _local_clear(session_id: str) -> None:
 # takes:  session_id (str) — session identifier to fetch history for
 # returns: (list[dict]) — last MAX_TURNS messages with message_id and timestamp fields
 # raises:  nothing (falls back to in-memory store on failure)
+def _is_strict_mode() -> bool:
+    return os.getenv("STRICT_DEVELOPMENT_MODE", "false").lower() in ("true", "1", "yes")
+
+
 async def get_history(session_id: str) -> list[dict]:
     """
     Fetch conversation history for `session_id`. Returns the last MAX_TURNS
-    turns as a list of message dicts. Each returned message includes
-    `message_id` and `timestamp` fields; legacy messages stored before the
-    enhanced schema are lazily migrated on read (see `_migrate_messages`).
-    Returns [] if not found. Never raises — failure falls back to the
-    in-memory store.
+    turns as a list of message dicts. Re-raises in STRICT_DEVELOPMENT_MODE=true
+    if NoSQL GET fails.
     """
     if not session_id:
         return []
 
     try:
-        doc = await get_document("conversation_history", session_id, timeout=_NOSQL_TIMEOUT, key_name="session_id")
+        doc = await get_document(_get_transcripts_collection(), session_id, timeout=_NOSQL_TIMEOUT, key_name="session_id")
         if doc is not None:
             raw = doc.get("history")
             if raw is None:
@@ -184,6 +195,8 @@ async def get_history(session_id: str) -> list[dict]:
         else:
             return await _local_get(session_id)
     except Exception as e:
+        if _is_strict_mode():
+            raise RuntimeError(f"history GET failed for {session_id} in STRICT_DEVELOPMENT_MODE: {e}") from e
         _log(f"ERROR: history GET failed for {session_id}: {e}")
 
     return await _local_get(session_id)
@@ -333,11 +346,11 @@ async def save_turn(
         )
         try:
             try:
-                await update_document("conversation_history", session_id, document, timeout=_NOSQL_TIMEOUT, key_name="session_id")
+                await update_document(_get_transcripts_collection(), session_id, document, timeout=_NOSQL_TIMEOUT, key_name="session_id")
             except NoSQLError as ne:
                 # If document doesn't exist, we get a 404 error
                 if "404" in str(ne):
-                    await insert_document("conversation_history", session_id, document, timeout=_NOSQL_TIMEOUT, key_name="session_id")
+                    await insert_document(_get_transcripts_collection(), session_id, document, timeout=_NOSQL_TIMEOUT, key_name="session_id")
                 else:
                     raise
         except Exception as e:
@@ -362,6 +375,6 @@ async def init_nosql_table() -> None:
     try:
         # A probe — fetching a non-existent doc is enough to confirm auth + path work.
         # 404 is handled inside get_document and returns None safely.
-        await get_document("conversation_history", "__probe__", timeout=_NOSQL_TIMEOUT, key_name="session_id")
+        await get_document(_get_transcripts_collection(), "__probe__", timeout=_NOSQL_TIMEOUT, key_name="session_id")
     except Exception as e:
         _log(f"ERROR: NoSQL probe failed: {e}; history will use in-memory store.")

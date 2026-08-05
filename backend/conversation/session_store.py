@@ -23,10 +23,20 @@ builders below follow the same path convention used in `history.py`; if your
 project's NoSQL exposes a different path, only those helpers need to change.
 """
 
+import os
 import sys
 import asyncio
 
 _NOSQL_TIMEOUT = 5.0
+
+
+def _get_sessions_collection() -> str:
+    try:
+        from config.settings import get
+        return get("NOSQL_SESSIONS_TABLE")
+    except Exception:
+        return os.getenv("NOSQL_SESSIONS_TABLE", "50009000000120030")
+
 
 # In-memory fallback so session management keeps working when NoSQL is
 # unavailable. Keyed by session_id, value is the session_metadata document.
@@ -148,7 +158,7 @@ async def create_session(document: dict) -> dict:
     async def _bg_insert():
         for attempt in range(2):
             try:
-                await insert_document("session_metadata", session_id, document, timeout=_NOSQL_TIMEOUT, key_name="session_id")
+                await insert_document(_get_sessions_collection(), session_id, document, timeout=_NOSQL_TIMEOUT, key_name="session_id")
                 break
             except Exception as e:
                 if attempt == 0:
@@ -168,38 +178,39 @@ async def create_session(document: dict) -> dict:
 # takes:  session_id (str) — session identifier to look up
 # returns: (dict | None) — session metadata document or None if not found
 # raises:  nothing (never raises, falls back to in-memory)
+def _is_strict_mode() -> bool:
+    return os.getenv("STRICT_DEVELOPMENT_MODE", "false").lower() in ("true", "1", "yes")
+
+
 async def get_session(session_id: str) -> dict | None:
     """
     Fetch the session_metadata document for `session_id`. Returns the document
-    dict or None if it does not exist. Never raises — failure falls back to the
-    in-memory store.
+    dict or None if it does not exist. Never raises in production — failure falls back to the
+    in-memory store, but re-raises in STRICT_DEVELOPMENT_MODE=true.
     """
     if not session_id:
         return None
 
     try:
-        doc = await get_document("session_metadata", session_id, timeout=_NOSQL_TIMEOUT, key_name="session_id")
+        doc = await get_document(_get_sessions_collection(), session_id, timeout=_NOSQL_TIMEOUT, key_name="session_id")
         if doc is not None:
             return doc
         return await _local_get(session_id)
     except Exception as e:
+        if _is_strict_mode():
+            raise RuntimeError(f"session_metadata GET failed for {session_id} in STRICT_DEVELOPMENT_MODE: {e}") from e
         _log(f"ERROR: session_metadata GET failed for {session_id}: {e}")
 
     return await _local_get(session_id)
 
 
-# CONTRACT
-# takes:  session_id (str) — session to update, updates (dict) — key-value pairs to merge
-# returns: (dict | None) — merged document or None if session not found
-# raises:  nothing (never raises, failures are logged)
 async def update_session(session_id: str, updates: dict) -> dict | None:
     """
     Apply `updates` to an existing session_metadata document and persist via
     NoSQL PUT (creating it if it doesn't yet exist). Returns the merged
     document, or None if there is no existing session to update.
 
-    Always updates the in-memory fallback first. Never raises — failures are
-    logged and the in-memory store is kept consistent.
+    Always updates the in-memory fallback first.
     """
     if not session_id:
         return None
@@ -216,13 +227,15 @@ async def update_session(session_id: str, updates: dict) -> dict | None:
     async def _bg_update():
         try:
             try:
-                await update_document("session_metadata", session_id, merged, timeout=_NOSQL_TIMEOUT, key_name="session_id")
+                await update_document(_get_sessions_collection(), session_id, merged, timeout=_NOSQL_TIMEOUT, key_name="session_id")
             except NoSQLError as ne:
                 if "404" in str(ne):
-                    await insert_document("session_metadata", session_id, merged, timeout=_NOSQL_TIMEOUT, key_name="session_id")
+                    await insert_document(_get_sessions_collection(), session_id, merged, timeout=_NOSQL_TIMEOUT, key_name="session_id")
                 else:
                     raise
         except Exception as e:
+            if _is_strict_mode():
+                raise RuntimeError(f"session_metadata PUT failed for {session_id} in STRICT_DEVELOPMENT_MODE: {e}") from e
             _log(f"ERROR: session_metadata PUT failed for {session_id}: {e}")
 
     if "pytest" in sys.modules:
@@ -232,33 +245,26 @@ async def update_session(session_id: str, updates: dict) -> dict | None:
     return merged
 
 
-# CONTRACT
-# takes:  officer_id (int) — EmployeeID to filter sessions by
-# returns: (list[dict]) — session metadata documents sorted by updated_at descending
-# raises:  nothing (never raises, falls back to in-memory)
 async def list_sessions(officer_id: int) -> list[dict]:
     """
     Return all session_metadata documents for `officer_id`, ordered by
     updated_at descending (most recent first).
 
-    Catalyst NoSQL may not support filtered queries, so we fetch all documents
-    and filter/sort in Python (see design "Query Pattern for Session List").
-    Never raises — failure falls back to the in-memory store.
+    Resolves officer sessions via the cached session index and fetches each
+    document from NoSQL / local memory store cleanly.
     """
-    docs: list[dict] | None = None
+    docs = await _local_list(officer_id)
+    fresh_docs = []
+    for d in docs:
+        sid = d.get("id") or d.get("session_id")
+        if sid:
+            nosql_doc = await get_session(sid)
+            fresh_docs.append(nosql_doc or d)
+        else:
+            fresh_docs.append(d)
 
-    try:
-        docs = await list_documents("session_metadata", timeout=_NOSQL_TIMEOUT)
-    except Exception as e:
-        _log(f"ERROR: session_metadata list GET failed for officer {officer_id}: {e}")
-
-    if docs is None:
-        docs = await _local_list(officer_id)
-    else:
-        docs = [d for d in docs if isinstance(d, dict) and d.get("officer_id") == officer_id]
-
-    docs.sort(key=lambda d: d.get("updated_at") or "", reverse=True)
-    return docs
+    fresh_docs.sort(key=lambda d: d.get("updated_at") or "", reverse=True)
+    return fresh_docs
 
 
 # --------------------------------------------------------------------------- #

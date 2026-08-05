@@ -19,6 +19,12 @@ import httpx
 from pathlib import Path
 from dotenv import load_dotenv
 
+# Ensure backend/ is on sys.path so dynamic imports (db.*, config.*) resolve
+_tools_dir = Path(__file__).resolve().parent   # backend/tools/
+_backend_dir = _tools_dir.parent               # backend/
+if str(_backend_dir) not in sys.path:
+    sys.path.insert(0, str(_backend_dir))
+
 
 # CONTRACT
 # takes:  key (str) — environment variable name, required (bool) — whether to exit on missing value
@@ -169,9 +175,9 @@ def _update_env_var(env_path: Path, key: str, value: str) -> None:
 # takes:  nothing
 # returns: nothing
 # raises:  SystemExit — via argparse on invalid arguments or missing env vars
-def main():
+async def main():
     parser = argparse.ArgumentParser(
-        description="Sync KB_DOCUMENT_IDS in .env with Zoho Catalyst KB."
+        description="Sync KB document IDs: writes to Zoho NoSQL (primary) and .env (fallback)."
     )
     parser.add_argument(
         "--env-file", default=None,
@@ -179,7 +185,7 @@ def main():
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="Print discovered IDs without updating .env",
+        help="Print discovered IDs without writing anywhere",
     )
     parser.add_argument(
         "--refresh-token", action="store_true",
@@ -188,13 +194,14 @@ def main():
     args = parser.parse_args()
 
     # Resolve .env path
-    script_dir = Path(__file__).resolve().parent
+    script_dir = Path(__file__).resolve().parent   # backend/tools/
     if args.env_file:
         env_path = Path(args.env_file).resolve()
     else:
-        env_path = script_dir.parent / ".env"
+        # .env lives at project root (two levels up from tools/)
+        env_path = script_dir.parent.parent / ".env"
         if not env_path.exists():
-            env_path = script_dir / ".env"
+            env_path = script_dir.parent / ".env"  # fallback: backend/.env
 
     if not env_path.exists():
         print(f"ERROR: .env not found at {env_path}", file=sys.stderr)
@@ -237,18 +244,37 @@ def main():
     current_ids = os.getenv("KB_DOCUMENT_IDS", "")
 
     if ids_string == current_ids:
-        print("\nKB_DOCUMENT_IDS is already up to date.")
-        return
+        print("\nKB_DOCUMENT_IDS already up to date in .env — checking NoSQL...")
 
     if args.dry_run:
-        print(f"\n[DRY RUN] Would set KB_DOCUMENT_IDS={ids_string}")
+        print(f"\n[DRY RUN] Would write KB_DOCUMENT_IDS={ids_string}")
+        print("[DRY RUN] Would write KB_DOC_IDS to Zoho NoSQL")
         return
 
+    # 1. Update .env (durable fallback — survives NoSQL outages)
     _update_env_var(env_path, "KB_DOCUMENT_IDS", ids_string)
-    print(f"\nUpdated KB_DOCUMENT_IDS in {env_path}")
-    print(f"  Old: {current_ids}")
-    print(f"  New: {ids_string}")
+    print(f"\n✓ Updated KB_DOCUMENT_IDS in {env_path}")
+    if current_ids and current_ids != ids_string:
+        print(f"  Old: {current_ids}")
+        print(f"  New: {ids_string}")
+
+    # 2. Write to Zoho NoSQL (primary source for running instances)
+    try:
+        from db.nosql_client import get_document as nosql_get, insert_document as nosql_insert, update_document as nosql_update
+        from config.settings import get as cfg_get
+        table = cfg_get("NOSQL_KNOWLEDGE_TABLE")
+        payload = {"id": "KB_DOC_IDS", "doc_ids": ids_string, "count": len(doc_ids)}
+        existing = await nosql_get(table, "KB_DOC_IDS")
+        if existing:
+            await nosql_update(table, "KB_DOC_IDS", payload)
+        else:
+            await nosql_insert(table, "KB_DOC_IDS", payload)
+        print(f"✓ Written KB_DOC_IDS to Zoho NoSQL (table {table})")
+        print("  Running instances will pick up new IDs on their next RAG call (no redeploy needed).")
+    except Exception as e:
+        print(f"WARNING: NoSQL write failed — running instances will use .env fallback: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    main()
+    import asyncio
+    asyncio.run(main())

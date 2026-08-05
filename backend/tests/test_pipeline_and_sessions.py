@@ -148,31 +148,27 @@ class TestSessionAuthz:
     def test_reports_rejects_intruder(self, monkeypatch):
         async def scenario():
             async def fake_get_owner(sid): return OWNER_ID
-            def fake_decode(_d): raise AssertionError("must not decode")
-            async def fake_llm(*a, **k): raise AssertionError("must not call LLM")
+            async def fake_analyze(*a, **k): raise AssertionError("must not call LLM")
 
             monkeypatch.setattr(reports_mod, "get_session_owner", fake_get_owner)
-            monkeypatch.setattr(reports_mod, "_decode_file", fake_decode)
-            monkeypatch.setattr(reports_mod, "call_llm", fake_llm)
+            monkeypatch.setattr(reports_mod, "analyze_report_grpc", fake_analyze)
 
-            request = reports_mod.ReportAnalysisRequest(
-                session_id=SESSION_ID, prompt="analyze",
-                file_name="r.txt", mime_type="text/plain", data_base64="aGVsbG8=")
+
+            from fastapi import UploadFile
+            import io
+            file = UploadFile(filename="r.txt", file=io.BytesIO(b"hello"), headers={"content-type": "text/plain"})
             with pytest.raises(HTTPException) as exc:
-                await reports_mod.analyze_report(request, officer={"officer_id": INTRUDER_ID})
+                await reports_mod.analyze_report(file=file, session_id=SESSION_ID, prompt="analyze", officer={"officer_id": INTRUDER_ID})
             assert exc.value.status_code == 404
 
         asyncio.run(scenario())
 
     def test_reports_happy_path_persists_and_returns_analysis(self, monkeypatch):
         """
-        Full happy-path exercise of POST /api/reports/analyze: a NEW session
-        (session_exists=False) uploads a plain-text report, the LLM call
-        succeeds, and the turn is persisted to both MySQL (chat_sessions row +
-        message pair) and NoSQL history — mirroring what the real endpoint
-        does end-to-end, with only the DB/LLM boundaries mocked.
+        Full happy-path exercise of POST /api/reports/analyze with UploadFile.
         """
-        import base64
+        from fastapi import UploadFile
+        import io
 
         async def scenario():
             calls = {"create_session_row": 0, "save_message_pair": 0, "save_turn": 0}
@@ -206,23 +202,21 @@ class TestSessionAuthz:
                 assert "Koramangala" in prompt
                 return "Recurring theme: theft reports concentrated in Koramangala."
 
+            async def fake_analyze_grpc(file_bytes, file_name, mime_type, prompt, history, session_id):
+                assert "Koramangala" in file_bytes.decode()
+                return "Recurring theme: theft reports concentrated in Koramangala.", len(file_bytes), file_name, None, None
+
             monkeypatch.setattr(reports_mod, "get_session_owner", fake_get_owner)
             monkeypatch.setattr(reports_mod, "create_chat_session_row", fake_create_session_row)
             monkeypatch.setattr(reports_mod, "save_message_pair", fake_save_message_pair)
             monkeypatch.setattr(reports_mod, "update_session_timestamp", fake_update_timestamp)
             monkeypatch.setattr(reports_mod, "get_history", fake_get_history)
             monkeypatch.setattr(reports_mod, "save_turn", fake_save_turn)
-            monkeypatch.setattr(reports_mod, "call_llm", fake_call_llm)
+            monkeypatch.setattr(reports_mod, "analyze_report_grpc", fake_analyze_grpc)
 
-            file_bytes = "Incident: repeated theft reports in Koramangala area.".encode()
-            request = reports_mod.ReportAnalysisRequest(
-                session_id="sess-new-report",
-                prompt="summarize themes",
-                file_name="incident.txt",
-                mime_type="text/plain",
-                data_base64=base64.b64encode(file_bytes).decode(),
-            )
-            response = await reports_mod.analyze_report(request, officer={"officer_id": OWNER_ID})
+            file_bytes = b"Incident: repeated theft reports in Koramangala area."
+            file = UploadFile(filename="incident.txt", file=io.BytesIO(file_bytes), headers={"content-type": "text/plain"})
+            response = await reports_mod.analyze_report(file=file, session_id="sess-new-report", prompt="summarize themes", officer={"officer_id": OWNER_ID})
 
             assert response.file_name == "incident.txt"
             assert response.extracted_chars > 0
@@ -235,55 +229,56 @@ class TestSessionAuthz:
         asyncio.run(scenario())
 
     def test_reports_rejects_unsupported_file_type(self, monkeypatch):
-        """A .exe (or any non-text/docx/pdf) upload is rejected with 415 before
-        any LLM call, same authorization-then-validation ordering as the PDF
-        rejection but for a generically unknown extension."""
-        import base64
+        """A .exe upload is rejected with 415 before any LLM call."""
+        from fastapi import UploadFile
+        import io
 
         async def scenario():
             async def fake_get_owner(sid):
                 return None
-            async def fake_llm(*a, **k):
-                raise AssertionError("must not call LLM for an unsupported file type")
+            async def fake_analyze(file_bytes, file_name, mime_type, prompt, history, session_id):
+                return "", 0, file_name, None, "Unsupported file type. Please upload a text, Markdown, or Word (.docx) report."
 
             monkeypatch.setattr(reports_mod, "get_session_owner", fake_get_owner)
-            monkeypatch.setattr(reports_mod, "call_llm", fake_llm)
+            monkeypatch.setattr(reports_mod, "analyze_report_grpc", fake_analyze)
 
-            request = reports_mod.ReportAnalysisRequest(
-                session_id="sess-new-report-2",
-                file_name="binary.exe",
-                mime_type="application/octet-stream",
-                data_base64=base64.b64encode(b"MZ\x90\x00").decode(),
-            )
+
+
+            file = UploadFile(filename="binary.exe", file=io.BytesIO(b"MZ\x90\x00"), headers={"content-type": "application/octet-stream"})
             with pytest.raises(HTTPException) as exc:
-                await reports_mod.analyze_report(request, officer={"officer_id": OWNER_ID})
+                await reports_mod.analyze_report(file=file, session_id="sess-new-report-2", prompt="", officer={"officer_id": OWNER_ID})
             assert exc.value.status_code == 415
 
         asyncio.run(scenario())
 
+    def test_sanitize_filename(self):
+        """Verify directory traversal and control character sanitization in filenames."""
+        from routers.reports import sanitize_filename
+        assert sanitize_filename("../../../etc/passwd") == "passwd"
+        assert sanitize_filename("..\\..\\windows\\system32\\cmd.exe") == "cmd.exe"
+        assert sanitize_filename("report\x00.txt") == "report.txt"
+        assert sanitize_filename("   ...report.pdf   ") == "report.pdf"
+        assert sanitize_filename("") == "unnamed_report.txt"
+
     def test_reports_rejects_oversized_file(self, monkeypatch):
-        """A file over MAX_FILE_BYTES (5MB) is rejected with 413 before any
-        text extraction or LLM call."""
-        import base64
+        """A file over MAX_FILE_BYTES (5MB) is rejected with 413 before any text extraction or LLM call."""
+        from fastapi import UploadFile
+        import io
 
         async def scenario():
             async def fake_get_owner(sid):
                 return None
-            async def fake_llm(*a, **k):
+            async def fake_analyze(*a, **k):
                 raise AssertionError("must not call LLM for an oversized file")
 
             monkeypatch.setattr(reports_mod, "get_session_owner", fake_get_owner)
-            monkeypatch.setattr(reports_mod, "call_llm", fake_llm)
+            monkeypatch.setattr(reports_mod, "analyze_report_grpc", fake_analyze)
+
 
             oversized = b"x" * (reports_mod.MAX_FILE_BYTES + 1)
-            request = reports_mod.ReportAnalysisRequest(
-                session_id="sess-new-report-3",
-                file_name="huge.txt",
-                mime_type="text/plain",
-                data_base64=base64.b64encode(oversized).decode(),
-            )
+            file = UploadFile(filename="huge.txt", file=io.BytesIO(oversized), headers={"content-type": "text/plain"})
             with pytest.raises(HTTPException) as exc:
-                await reports_mod.analyze_report(request, officer={"officer_id": OWNER_ID})
+                await reports_mod.analyze_report(file=file, session_id="sess-new-report-3", prompt="", officer={"officer_id": OWNER_ID})
             assert exc.value.status_code == 413
 
         asyncio.run(scenario())

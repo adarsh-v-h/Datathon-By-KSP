@@ -100,7 +100,8 @@ async def ping_model(model_key: str) -> bool:
 # takes:  model_key (str) — env var name resolving to the model identifier (e.g. "MODEL_SQL"),
 #          prompt (str) — user/task prompt to send to the model,
 #          system_prompt (str) — system instruction for the model,
-#          max_tokens (int) — maximum tokens to generate in the response
+#          max_tokens (int) — maximum tokens to generate in the response,
+#          temperature (float) — sampling temperature; 0.1 for deterministic SQL, 0.4 for creative answer formatting
 # returns: (str) — the model's non-empty response text
 # raises:  LLMError — on network failure, bad HTTP status, invalid JSON, or empty response
 async def call_llm(
@@ -108,6 +109,7 @@ async def call_llm(
     prompt: str,
     system_prompt: str,
     max_tokens: int = 4000,
+    temperature: float = 0.1,
 ) -> str:
     """
     Call the GLM model via Catalyst QuickML.
@@ -141,7 +143,7 @@ async def call_llm(
             {"role": "user", "content": prompt},
         ],
         "max_tokens": max_tokens,
-        "temperature": 0.1,
+        "temperature": temperature,
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }

@@ -7,6 +7,7 @@ import sys
 
 from llm.client import call_llm, LLMError
 from llm.prompts import (
+
     build_answer_prompt,
     build_router_prompt,
     build_direct_answer_prompt,
@@ -53,6 +54,7 @@ async def generate_follow_ups(context_block: str, history_block: str = "") -> li
             prompt=prompt,
             system_prompt=_FOLLOW_UP_SYSTEM_PROMPT,
             max_tokens=1024,
+            temperature=0.4,
         )
         return [line.strip("- ").strip() for line in raw.split("\n") if line.strip()][:3]
     except LLMError as e:
@@ -110,6 +112,7 @@ async def format_answer(
         prompt=user_prompt,
         system_prompt=system_prompt,
         max_tokens=8000,
+        temperature=0.4,
     )
     except Exception as e:
         if "MORE_THAN_MAX_LENGTH" not in str(e):
@@ -134,6 +137,7 @@ async def format_answer(
             prompt=user_prompt,
             system_prompt=system_prompt,
             max_tokens=8000,
+            temperature=0.4,
         )
 
 
@@ -226,4 +230,5 @@ async def generate_direct_answer(
         prompt=user_prompt,
         system_prompt=system_prompt,
         max_tokens=8000,
+        temperature=0.4,
     )

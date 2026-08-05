@@ -3,7 +3,8 @@ import os
 import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import ORJSONResponse, Response
+
 
 # Ensure the backend directory is in the import path
 backend_dir = os.path.dirname(os.path.abspath(__file__))
@@ -14,7 +15,7 @@ from config.settings import validate_settings, get
 from db.connection import create_pool, close_pool
 from http_client import init_http_client, close_http_client
 from llm.client import ping_model
-from voice.zia_voice import ping_voice
+from zia.zia_service import ping_zia
 from routers.chat import router as chat_router
 from routers.auth import router as auth_router
 from routers.export import router as export_router
@@ -25,6 +26,7 @@ from routers.analytics import router as analytics_router
 from routers.decision_support import router as decision_support_router
 from routers.profiling import router as profiling_router
 from routers.ticker import router as ticker_router
+from routers.media import router as media_router
 from conversation.history import init_nosql_table
 from pipeline.rate_limiter import start_rate_limiter, stop_rate_limiter
 from config.catalyst_token import get_access_token
@@ -63,14 +65,6 @@ async def lifespan(app: FastAPI):
         print(f"WARNING: Initial DB ping failed: {e}", file=sys.stderr)
         app.state.db_ok = False
 
-    # 2b. Start standalone gRPC servers for LLM and SQL services
-    try:
-        from llm.grpc_server import start_llm_grpc_server
-        from db.grpc_server import start_sql_grpc_server
-        await start_llm_grpc_server()
-        await start_sql_grpc_server()
-    except Exception as e:
-        print(f"WARNING: gRPC servers startup failed: {e}", file=sys.stderr)
 
     # 5. Start the station rate-limiter background sync loop. It flushes local
     # request counts to Catalyst Cache and refreshes per-station caps from
@@ -107,73 +101,54 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 print(f"WARNING: NoSQL init failed (history will use in-memory store): {e}", file=sys.stderr)
 
-            # 6. Eager background warm-up (coordinated)
-            try:
-                from db.cache_client import get_value as cache_get, put_value as cache_put
-                import time
-                now_sec = int(time.time())
-                last_ping = await cache_get("last_warm_ping")
-                if last_ping is not None and now_sec - int(last_ping) < 240:
-                    pass
-                else:
-                    await cache_put("last_warm_ping", str(now_sec), expiry_in_hours=1)
-                    await asyncio.gather(
-                        ping_model("MODEL_SQL"),
-                        ping_model("MODEL_ANSWER"),
-                        ping_voice(),
-                        return_exceptions=True
-                    )
-            except Exception as e:
-                # Fail-open: ping anyway if cache fails
-                await asyncio.gather(
-                    ping_model("MODEL_SQL"),
-                    ping_model("MODEL_ANSWER"),
-                    ping_voice(),
-                    return_exceptions=True
-                )
+            # 6. Eager background warm-up on container boot (coordinated via Catalyst Cache)
+            async def _eager_startup_warmup():
+                try:
+                    from db.cache_client import get_value as cache_get, put_value as cache_put
+                    import time
+                    now_sec = int(time.time())
+                    last_ping = await cache_get("last_warm_ping")
+                    if last_ping is None or now_sec - int(last_ping) >= 240:
+                        await cache_put("last_warm_ping", str(now_sec), expiry_in_hours=1)
+                        await asyncio.gather(
+                            ping_model("MODEL_SQL"),
+                            ping_model("MODEL_ANSWER"),
+                            ping_zia(),
+                            return_exceptions=True
+                        )
+                except Exception as e:
+                    print(f"WARNING: Initial eager background warm-up skipped: {e}", file=sys.stderr)
+
+            asyncio.create_task(_eager_startup_warmup())
         except Exception as e:
-            print(f"WARNING: Eager background warm-up failed: {e}", file=sys.stderr)
+            print(f"WARNING: Background startup tasks error: {e}", file=sys.stderr)
 
-        while True:
-            await asyncio.sleep(300)
-            try:
-                from db.cache_client import get_value as cache_get, put_value as cache_put
-                import time
-                now_sec = int(time.time())
-                last_ping = await cache_get("last_warm_ping")
-                if last_ping is not None and now_sec - int(last_ping) < 240:
-                    continue
-                await cache_put("last_warm_ping", str(now_sec), expiry_in_hours=1)
-                await asyncio.gather(
-                    ping_model("MODEL_SQL"),
-                    ping_model("MODEL_ANSWER"),
-                    ping_voice(),
-                    return_exceptions=True
-                )
-            except Exception as e:
-                print(f"WARNING: Keep-warm loop error: {e}", file=sys.stderr)
 
-    keep_warm_task = asyncio.create_task(_keep_warm_loop())
-
-    # 7. Build intelligence ticker cache (fire-and-forget; non-fatal)
-    #    Also starts a 2-hour background refresh loop so the ticker stays
-    #    current without a restart.
-    async def _ticker_loop():
+    # 7. Restore intelligence ticker cache from Catalyst Cache on startup (non-fatal)
+    async def _ticker_startup():
         try:
-            from pipeline.intelligence_ticker import build_intelligence_cache
-            await build_intelligence_cache()
-        except Exception as e:
-            print(f"WARNING: Initial intelligence cache build failed: {e}", file=sys.stderr)
-        # Refresh every 2 hours
-        while True:
-            await asyncio.sleep(2 * 60 * 60)
-            try:
-                from pipeline.intelligence_ticker import build_intelligence_cache
+            from pipeline.intelligence_ticker import restore_ticker_from_catalyst_cache, build_intelligence_cache
+            restored = await restore_ticker_from_catalyst_cache()
+            if not restored:
                 await build_intelligence_cache()
-            except Exception as e:
-                print(f"WARNING: Intelligence cache refresh failed: {e}", file=sys.stderr)
+        except Exception as e:
+            print(f"WARNING: Initial intelligence cache setup failed: {e}", file=sys.stderr)
 
-    ticker_task = asyncio.create_task(_ticker_loop())
+    asyncio.create_task(_ticker_startup())
+
+    # 8. Restore trend analytics cache from Catalyst Cache on startup (non-fatal)
+    async def _analytics_startup():
+        try:
+            from pipeline.trend_analytics import restore_analytics_from_catalyst_cache, refresh_analytics_cache
+            restored = await restore_analytics_from_catalyst_cache()
+            if not restored:
+                await refresh_analytics_cache()
+        except Exception as e:
+            print(f"WARNING: Initial trend analytics cache setup failed: {e}", file=sys.stderr)
+
+    asyncio.create_task(_analytics_startup())
+
+
 
     # This is the dividing line between startup and shutdown.
     # Everything before yield runs when the app starts.
@@ -181,34 +156,11 @@ async def lifespan(app: FastAPI):
     # Everything after yield runs when the app stops.
 
     # ── SHUTDOWN ──
-    keep_warm_task.cancel()
-    ticker_task.cancel()
-    try:
-        await keep_warm_task
-    except asyncio.CancelledError:
-        pass
-    try:
-        await ticker_task
-    except asyncio.CancelledError:
-        pass
-
     try:
         await stop_rate_limiter()
     except Exception as e:
         print(f"WARNING: rate limiter shutdown error: {e}", file=sys.stderr)
 
-    # Stop gRPC servers and close clients
-    try:
-        from llm.grpc_server import stop_llm_grpc_server
-        from db.grpc_server import stop_sql_grpc_server
-        from llm.client import close_llm_client
-        from db.connection import close_sql_client
-        await stop_llm_grpc_server()
-        await stop_sql_grpc_server()
-        await close_llm_client()
-        await close_sql_client()
-    except Exception as e:
-        print(f"WARNING: gRPC servers shutdown failed: {e}", file=sys.stderr)
 
     await close_pool()
     await close_http_client()
@@ -217,11 +169,18 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="KSP Crime Intelligence API",
     version="0.4.0-step4",
-    docs_url="/docs",       # keep Swagger available during dev
-    redoc_url=None,
+    docs_url="/docs",       # Interactive Swagger UI
+    redoc_url="/redoc",     # ReDoc interactive documentation
     lifespan=lifespan,
     default_response_class=ORJSONResponse,  # faster JSON serialization on chat/API payloads
 )
+
+from middleware.exception_handler import global_exception_handler
+app.add_exception_handler(Exception, global_exception_handler)
+
+
+
+
 
 # CORS — allow the configured frontend origin(s), never wildcard.
 #
@@ -415,10 +374,23 @@ app.include_router(analytics_router)
 app.include_router(decision_support_router)
 app.include_router(profiling_router)
 app.include_router(ticker_router)
+app.include_router(media_router)
+
+
+@app.head("/health")
+async def head_health_check(response: Response):
+    """
+    Lightweight health check probe (HEAD method).
+    Returns health status headers without executing expensive LLM or DB network probes.
+    """
+    response.headers["X-Health-Status"] = "ok" if getattr(app.state, "db_ok", False) else "degraded"
+    response.headers["Content-Type"] = "application/json"
+    return Response(status_code=200, headers=dict(response.headers))
 
 
 @app.get("/health")
 async def health_check():
+
     """
     Checks:
     1. DB connectivity (use app.state.db_ok set during startup)
@@ -449,6 +421,7 @@ async def health_check():
         # Attempt direct execution fallback
         try:
             from db.connection_real import execute_query as execute_query_real
+            await execute_query_real("SELECT 1")
             db_ok = True
             app.state.db_ok = True
         except Exception:
@@ -476,10 +449,13 @@ async def health_check():
     return {
         "status": status,
         "db": db_status,
+        "grpc": "ok" if db_ok else "error",
         "llm_coder": coder_status,
         "llm_answer": answer_status,
         "env": env
     }
+
+
 
 
 @app.post("/internal/warm")
@@ -491,10 +467,34 @@ async def warm_endpoint():
     await asyncio.gather(
         ping_model("MODEL_SQL"),
         ping_model("MODEL_ANSWER"),
-        ping_voice(),
+        ping_zia(),
         return_exceptions=True
     )
     return {"status": "success", "message": "Pings dispatched successfully"}
+
+
+@app.post("/internal/ticker_build")
+async def ticker_build_endpoint():
+    """
+    Trigger endpoint to rebuild and persist the intelligence ticker cache to Catalyst Cache.
+    Called every 2 hours by Zoho Catalyst Cron scheduler.
+    """
+    from pipeline.intelligence_ticker import build_intelligence_cache
+    await build_intelligence_cache()
+    return {"status": "success", "message": "Intelligence ticker rebuild completed."}
+
+
+@app.post("/internal/analytics_build")
+async def analytics_build_endpoint():
+    """
+    Trigger endpoint to rebuild and persist heavy trend analytics summaries to Catalyst Cache.
+    Called every 4 hours by Zoho Catalyst Cron scheduler.
+    """
+    from pipeline.trend_analytics import refresh_analytics_cache
+    await refresh_analytics_cache()
+    return {"status": "success", "message": "Trend analytics cache rebuild completed."}
+
+
 
 
 if __name__ == "__main__":

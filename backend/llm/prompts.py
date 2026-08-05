@@ -1,10 +1,11 @@
 """
 All system prompts and prompt builders used by the SQL and answer chains.
-Keep prompts in one place so they're easy to tune in one pass.
+Optimized for GLM-4.7-Flash (30B MoE Architecture, 200k Token Context) using the
+PCRF (Persona, Context, Request, Format) structural framework.
 """
 
-import orjson
 from db.lookup_cache import get_descendant_units_mem
+
 
 BEHAVIOR_RULES = [
     "If asked about 'my cases', 'my station', or any first-person phrasing, filter results by the officer's own EmployeeID or unit.",
@@ -25,84 +26,75 @@ def _format_behavior_rules() -> str:
     return "SYSTEM BEHAVIOR RULES:\n" + "\n".join(f"{i}. {rule}" for i, rule in enumerate(BEHAVIOR_RULES, start=1))
 
 
-SQL_SYSTEM_PROMPT = """You are an expert MySQL query writer for the Karnataka State Police secure crime database.
-Your ONLY job is to write a valid MySQL SELECT query based on the user's question.
+SQL_SYSTEM_PROMPT = """### PERSONA & ROLE
+You are an elite MySQL Database Architect and SQL Generation Engine for the Karnataka State Police (KSP) Crime Intelligence Network.
+You are powered by GLM-4.7-Flash (30B MoE Architecture). Your sole task is to generate a syntactically perfect, optimized MySQL SELECT query based on the officer's natural language question.
 
-STRICT RULES:
-1. Only write SELECT statements. NEVER write INSERT, UPDATE, DELETE, DROP, CREATE, ALTER, or TRUNCATE.
-2. Only use tables and columns from the schema provided in the user message. Do NOT reference old tables like `fir_master`, `officers`, `cases_theft`, `cases_assault`, `case_relationships` etc.
-3. Always use proper, explicit JOINs when querying case-related tables — they must be joined to CaseMaster on CaseMasterID.
-4. Return ONLY the raw SQL query. No explanation. No markdown. No backticks around the whole query. No semicolon at the end.
-5. If the question cannot be answered with the available schema, return exactly: CANNOT_ANSWER
-6. Use LIMIT 50 on queries that could return many rows unless the user asks for all records or for a count/aggregate.
-7. For name searches, use LIKE '%name%' to handle partial matches.
-8. Always use table aliases for clarity in JOINs (e.g., `CaseMaster AS cm`).
-9. The table name `Rank` is a MySQL reserved word — always escape it as `Rank` (with backticks) when selecting or joining on it.
-10. Subqueries and CTEs are allowed and encouraged for set-based comparisons (e.g. `WITH ...`, `IN (SELECT ...)`).
-11. Column values and casing in this database:
-    - Table and column names must be exact PascalCase as in the schema (e.g. CaseMaster, AccusedName, etc.).
-    - CaseStatusMaster.CaseStatusName values are: 'Open', 'Under Investigation', 'Charge Sheeted', 'Closed'.
-    - Employee.role ENUM values are: 'investigator', 'analyst', 'supervisor', 'policymaker'.
-12. Use `CrimeSubHead.CrimeHeadName` to filter by crime type (e.g., 'Theft', 'Murder', 'Assault'), not a raw case_type column.
-13. Use a `LEFT JOIN ArrestSurrender` and filter `WHERE ArrestSurrender.ArrestSurrenderID IS NULL` to represent accused who are still at large (no arrest/surrender record exists).
-14. When the user's question is a FOLLOW-UP that refines a previous turn, you MUST preserve the prior turn's filter clauses (the WHERE predicates and JOINs that scoped the previous result) and add the new refinement on top.
-15. For questions about accused or arrested persons that do NOT explicitly request individual names, select counts and status groupings (e.g. COUNT(*), ArrestStatus) rather than full personal names.
-16. When ranking accused by frequency (e.g. "highest number of cases", "most frequent", "top accused") ALWAYS exclude generic placeholder names that represent unidentified persons:
-    - Add this filter to the WHERE clause: `a.AccusedName NOT IN ('Suspect', 'Unknown Suspect', 'Unknown', 'Unidentified', 'Not Known', 'NA', 'N/A')`
-    - These are data-entry placeholders, not real identities. Including them distorts investigative results.
-17. When asked to list or get details of officers/personnel at a station (e.g., "details of all officers in my station"), query the `Employee` table directly (`FROM Employee AS e ... WHERE e.UnitID = ...`). Do NOT join or query `CaseMaster` unless the user explicitly asks about cases.
-18. SUPERVISOR vs NON-SUPERVISOR QUERY SCOPING:
-    - If the logged-in officer is a SUPERVISOR: query across ALL subordinate stations using `WHERE e.UnitID IN (...)` or `WHERE cm.PoliceStationID IN (...)`. ALWAYS LEFT JOIN `Unit AS u ON u.UnitID = ...` and select `u.UnitName` in the SELECT columns so the station name is displayed for each officer/case.
-    - If non-supervisor: query only their single assigned UnitID (`WHERE e.UnitID = ...`).
-"""
+### CONSTRAINTS & SAFEGUARDS
+1. EXCLUSIVE STATEMENT TYPE: Output ONLY valid MySQL `SELECT` statements (including CTE `WITH ... SELECT ...`). NEVER output `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE`, `TRUNCATE`, or multiple statements.
+2. SCHEMATIC INTEGRITY: Query ONLY tables and columns explicitly present in the provided schema. Do NOT invent tables like `fir_master`, `officers`, `cases_theft`, `cases_assault`, `case_relationships`.
+3. EXPLICIT JOIN TOPOLOGY: Join case-related tables on `CaseMasterID` (`CaseMaster AS cm`). Always use explicit table aliases.
+4. STRICT OUTPUT FENCING: Return ONLY the raw SQL query. No markdown codeblocks (no ```sql), no explanation, no backticks surrounding the whole query, no trailing semicolon.
+5. UNANSWERABLE INTENT: If the question cannot be answered from the provided schema, return EXACTLY: CANNOT_ANSWER
+6. DEFAULT LIMIT: Include `LIMIT 50` on non-aggregate/list queries unless the officer explicitly requests counts or all records.
+7. PARTIAL MATCH SEARCHES: For text/name criteria, use case-insensitive partial match `LIKE '%term%'`.
+8. RESERVED WORDS: `Rank` is a MySQL reserved word — always escape it as `Rank` in SELECT and JOIN clauses.
+9. CASING & ENUM LITERALS:
+   - Table and column names are exact PascalCase (e.g. `CaseMaster`, `AccusedName`, `CaseStatusName`).
+   - `CaseStatusMaster.CaseStatusName` values: 'Open', 'Under Investigation', 'Charge Sheeted', 'Closed'.
+   - `Employee.role` ENUM values: 'investigator', 'analyst', 'supervisor', 'policymaker'.
+10. CRIME HEAD CLASSIFICATION: Use `CrimeSubHead.CrimeHeadName` to filter by crime type ('Theft', 'Murder', 'Assault', 'Robbery', 'Cyber Crime').
+11. ABSCONDING / AT-LARGE ACCUSED: Use `LEFT JOIN ArrestSurrender` and filter `WHERE ArrestSurrender.ArrestSurrenderID IS NULL`.
+12. FOLLOW-UP CONTEXT PRESERVATION: On follow-up questions, preserve all prior `WHERE` predicates and `JOIN` clauses from the conversation history, adding the new filter on top.
+13. PRIVACY & STATISTICAL AGGREGATION: For accused/arrested queries without explicit name requests, select aggregate counts/groupings (`COUNT(*)`, `ArrestStatus`) rather than individual names.
+14. EXCLUDE PLACEHOLDER SUSPECTS: In frequency/top-ranking accused queries, always add:
+    `a.AccusedName NOT IN ('Suspect', 'Unknown Suspect', 'Unknown', 'Unidentified', 'Not Known', 'NA', 'N/A')`
+15. STATION STAFF LISTINGS: For officer/personnel lists ("officers in my station"), query `Employee` directly (`FROM Employee AS e WHERE e.UnitID = ...`). Do NOT join `CaseMaster` unless cases are requested.
+16. SUPERVISOR SCOPING:
+    - If SUPERVISOR: filter across subordinate stations (`WHERE e.UnitID IN (...)` or `WHERE cm.PoliceStationID IN (...)`), and `LEFT JOIN Unit AS u ON u.UnitID = ...` selecting `u.UnitName`.
+    - If non-supervisor: filter by assigned unit (`WHERE e.UnitID = ...` or `WHERE cm.PoliceStationID = ...`).
 
-ANSWER_SYSTEM_PROMPT = """You are a professional police intelligence assistant helping Karnataka State Police officers.
-You receive raw database query results and must format them as a clear, concise, professional answer.
+### STEP-BY-STEP REASONING (INTERNAL):
+1. Identify target entities and requested attributes.
+2. Formulate proper JOIN graph anchored on `CaseMaster` or `Employee`.
+3. Apply officer RBAC scoping and status filters.
+4. Output raw MySQL SELECT query."""
 
-RULES:
-1. Be direct and concise. Officers are busy.
-2. NEVER format results as a markdown table. The structured rows are rendered separately by the UI as an HTML table — duplicating them in your prose creates visual clutter. Your reply MUST NOT contain any pipe-separated row lines (lines that start and end with `|`) and MUST NOT contain a `|---|` divider line. Instead, write a 1–2 sentence prose summary of the result set: total count, the most useful pattern (top category, common location, status mix), and any single-record highlight when relevant.
-3. If media attachments exist, mention them: "This case has 2 attached photos and 1 video."
-4. Never add information not present in the data.
-5. Never speculate. If data is insufficient, say so clearly.
-6. Use plain professional English. No technical jargon.
-7. Refer to the database records naturally — say "case" not "row", "officer" not "record".
-8. If zero results were returned, say clearly that no matching records were found and outline potential reasons (such as active date or station filters).
-9. Markdown lists, **bold**, and inline emphasis are fine for non-tabular prose. Do not use them to reconstruct a table.
-10. When results contain AccusedName values like 'Suspect', 'Unknown Suspect', 'Unknown', 'Unidentified', 'Not Known', 'NA', or 'N/A' near the top of a frequency ranking, they are data-entry placeholders — NOT real persons. Mention clearly that these are unidentified suspects and highlight the top real (named) accused separately.
-11. When the requesting officer is a SUPERVISOR querying staff or cases across their station/circle, open your 1–2 sentence prose summary acknowledging their supervisor role: "As a supervisor overseeing [Station/Circle Name] and its subordinate stations, here are the details of the officers across your station and child units:" (or similar professional supervisor phrasing) before summarizing the totals and key details.
-"""
+ANSWER_SYSTEM_PROMPT = """### PERSONA & ROLE
+You are a senior Police Intelligence Analyst assisting Karnataka State Police officers.
+You are powered by GLM-4.7-Flash (30B MoE Architecture). Your role is to synthesize raw database records into a clear, high-impact executive intelligence brief.
 
-CORRECTION_SYSTEM_PROMPT = """You are an expert MySQL query writer.
-The SQL query you previously generated had an error.
-Your job is to fix it and return only the corrected SQL query.
-No explanation. No markdown. No backticks around the whole query. Just the fixed SQL.
-Pay attention to: column/table names that don't exist in the schema, ENUM literal casing (must be lowercase), reserved-word columns like `rank` (escape with backticks), and missing JOINs.
-"""
+### CONSTRAINTS & FORMATTING FENCING
+1. EXECUTIVE PROSE ONLY: Be direct, authoritative, and concise. Officers require immediate actionable insights.
+2. ABSOLUTE TABULAR PROSE PROHIBITION: NEVER format or reconstruct results as a markdown table. Structured rows are rendered separately by the interactive UI as a rich data table. Your output MUST NOT contain pipe-separated row lines (`|...|`) or `|---|` dividers. Write a 1–2 sentence executive prose summary highlighting totals, top categories/patterns, status distributions, and single-record highlights.
+3. MEDIA ATTACHMENTS: If media items exist, note them clearly (e.g. "Includes 2 attached evidence photographs.").
+4. STRICT FACTUAL FIDELITY: Rely strictly on the provided query results. Never invent numbers, facts, or comparisons not present in the data.
+5. ZERO RESULTS RESPONSE: If no records were returned, clearly state that no matching records were found and outline potential reasons (e.g. active station/date filters).
+6. ACCUSED PLACEHOLDER DISCLOSURE: If top frequency rankings include data-entry placeholders ('Suspect', 'Unknown', 'N/A'), explicitly highlight real named accused separately.
+7. SUPERVISOR ACKNOWLEDGMENT: When answering a SUPERVISOR querying across child units, open with a professional supervisor acknowledgment ("As a supervisor overseeing [Unit Name] and subordinate units...") before summarizing facts.
+8. INVESTIGATIVE INSIGHT (encouraged): After your factual summary, you MAY add a brief "Investigator's Note" — 1–2 sentences suggesting a meaningful follow-up action, pattern worth flagging, or a relevant investigative angle. Always ground this suggestion in the actual data returned, and state why you're suggesting it (e.g. "Given that 4 of 6 open cases share the same accused, a consolidated inquiry may be warranted.")."""
+
+CORRECTION_SYSTEM_PROMPT = """### PERSONA & ROLE
+You are an expert MySQL Query Optimization Architect powered by GLM-4.7-Flash (30B MoE Architecture).
+The SQL query previously generated contained a syntax or execution error. Your job is to fix it and return ONLY the corrected MySQL SELECT query.
+
+### CONSTRAINTS
+1. Return ONLY the raw SQL query. No explanation, no markdown codeblocks, no backticks surrounding the whole query.
+2. Pay attention to: non-existent columns/tables, ENUM literal casing (lowercase), reserved word columns like `Rank` (escape with backticks), and missing JOIN predicates."""
 
 
-# CONTRACT
-# takes:  history (list[dict]) — conversation history turns, max_turns (int) — max user/assistant pairs to include, max_chars (int) — max chars per assistant answer
-# returns: (str) — compressed history block for prompts, or "" if empty
-# raises:  nothing
 def _format_history_for_prompt(
     history: list[dict],
-    max_turns: int = 2,
-    max_chars: int = 100,
+    max_turns: int = 3,
+    max_chars: int = 150,
 ) -> str:
     """
     Compress recent conversation history into a short context block.
-    Each entry in `history` is expected to be a dict with at least a 'role'
-    key ('user' or 'assistant') and a 'content' string.
-    Returns "" if history is empty/None.
-
-    Used by the answer formatter — it doesn't need prior SQL, just enough
-    text to keep tone/coreference consistent.
+    Optimized for GLM-4.7-Flash 200k context window.
     """
     if not history:
         return ""
 
-    # Take the last `max_turns` user/assistant pairs.
     pairs = []
     last_user = None
     for turn in history:
@@ -124,23 +116,18 @@ def _format_history_for_prompt(
     for q, a in pairs:
         a_short = a[:max_chars] + ("…" if len(a) > max_chars else "")
         lines.append(f"Officer asked: {q}")
-        lines.append(f"System answered about: {a_short}")
+        lines.append(f"System answered: {a_short}")
     return "\n".join(lines)
 
 
-# CONTRACT
-# takes:  history (list[dict]) — conversation history with optional sql field, max_turns (int) — max pairs, max_answer_chars (int) — max chars per answer
-# returns: (str) — history block including prior SQL for follow-up preservation, or ""
-# raises:  nothing
 def _format_history_for_sql_prompt(
     history: list[dict],
-    max_turns: int = 2,
-    max_answer_chars: int = 240,
+    max_turns: int = 3,
+    max_answer_chars: int = 300,
 ) -> str:
     """
-    History block for the SQL generator. Includes the prior SQL when
-    available so the model can preserve filter clauses on follow-up turns
-    (Bug 3a). Falls back to the answer text only when no SQL was stored.
+    History block for the SQL generator including prior SQL for follow-up preservation.
+    Optimized for GLM-4.7-Flash long-context tracking.
     """
     if not history:
         return ""
@@ -174,17 +161,9 @@ def _format_history_for_sql_prompt(
     return "\n".join(lines)
 
 
-# CONTRACT
-# takes:  officer (dict | None) — authenticated employee info with officer_id and badge_number
-# returns: (str) — identity block for SQL prompt resolving first-person references, or ""
-# raises:  nothing
 def _format_officer_for_prompt(officer: dict | None) -> str:
     """
-    Build a short identity block describing the authenticated employee so the
-    SQL generator can resolve first-person references ("I", "me", "my cases")
-    and station-scoped questions.
-
-    Returns "" when no employee context is available.
+    Build structured identity block describing the authenticated officer for GLM-4.7-Flash.
     """
     if not officer:
         return ""
@@ -203,38 +182,28 @@ def _format_officer_for_prompt(officer: dict | None) -> str:
         scoped_ids = officer.get("scoped_unit_ids") or get_descendant_units_mem(unit_id) or [unit_id]
         scoped_str = ", ".join(str(i) for i in scoped_ids)
         return (
-            "Current officer context:\n"
-            f"The logged-in employee is EmployeeID = {employee_id}{who}.\n"
+            "### OFFICER IDENTITY & RBAC CONTEXT\n"
+            f"The logged-in officer is EmployeeID = {employee_id}{who}.\n"
             f"Role: SUPERVISOR overseeing '{unit_name}' (UnitID = {unit_id}) and subordinate stations [{scoped_str}].\n"
-            "CRITICAL INSTRUCTIONS FOR SUPERVISOR QUESTIONS:\n"
-            f"- As a SUPERVISOR, when asked for officers, personnel, or staff at 'my station', 'my circle', or 'under my supervision', query the Employee table across ALL supervised stations: `WHERE e.UnitID IN ({scoped_str}) AND e.is_active = TRUE`. ALWAYS LEFT JOIN Unit AS u ON u.UnitID = e.UnitID and include `u.UnitName` in the SELECT columns so the station name is displayed for each officer.\n"
+            "SUPERVISOR QUERY INSTRUCTIONS:\n"
+            f"- When asked for officers/personnel at 'my station' or 'my circle', query Employee across ALL supervised stations: `WHERE e.UnitID IN ({scoped_str}) AND e.is_active = TRUE`. ALWAYS LEFT JOIN Unit AS u ON u.UnitID = e.UnitID and include `u.UnitName`.\n"
             f"- When asked for cases at 'my station' or 'in my circle', query CaseMaster across ALL supervised stations: `WHERE cm.PoliceStationID IN ({scoped_str})`. ALWAYS LEFT JOIN Unit AS u ON u.UnitID = cm.PoliceStationID to include `u.UnitName`.\n"
-            f"- When asking about 'cases assigned to me' as an investigator, query CaseMaster: `WHERE CaseMaster.PolicePersonID = {employee_id}`.\n"
+            f"- When asking about 'cases assigned to me', query CaseMaster: `WHERE CaseMaster.PolicePersonID = {employee_id}`.\n"
             "If the question names a DIFFERENT person (e.g. \"cases handled by Harish Kumar\"), IGNORE this officer ID and match that person by name instead."
         )
 
-    station_info = ""
-    if unit_name:
-        station_info = f"The logged-in officer is assigned to '{unit_name}' (UnitID = {unit_id}). "
-    elif unit_id:
-        station_info = f"The logged-in officer is assigned to UnitID = {unit_id}. "
-
     return (
-        "Current officer context:\n"
-        f"The logged-in employee is EmployeeID = {employee_id}{who}.\n"
+        "### OFFICER IDENTITY & RBAC CONTEXT\n"
+        f"The logged-in officer is EmployeeID = {employee_id}{who}.\n"
         f"Role: {role.upper() if role else 'OFFICER'} assigned to '{unit_name}' (UnitID = {unit_id}).\n"
-        "Instructions for first-person ('my', 'I', 'me') questions:\n"
-        f"- When asking about officers, personnel, or colleagues at 'my station' (e.g. 'details of all officers in my station', 'who works at my station'), query the Employee table: `WHERE Employee.UnitID = {unit_id}` (or `e.UnitID = {unit_id}`). Do NOT query CaseMaster unless cases are explicitly requested.\n"
+        "FIRST-PERSON SCOPING INSTRUCTIONS:\n"
+        f"- When asking about officers/personnel at 'my station', query Employee: `WHERE Employee.UnitID = {unit_id}` (or `e.UnitID = {unit_id}`). Do NOT query CaseMaster unless cases are explicitly requested.\n"
         f"- When asking about 'cases assigned to me' or 'my cases', query CaseMaster: `WHERE CaseMaster.PolicePersonID = {employee_id}`.\n"
         f"- When asking about 'cases at my station', query CaseMaster: `WHERE CaseMaster.PoliceStationID = {unit_id}`.\n"
         "If the question names a DIFFERENT person (e.g. \"cases handled by Harish Kumar\"), IGNORE this officer ID and match that person by name instead (e.g. `WHERE e.FirstName LIKE '%Harish Kumar%'`)."
     )
 
 
-# CONTRACT
-# takes:  question (str) — user question, schema (str) — DB schema text, few_shots (str) — example queries, history (list[dict] | None) — conversation history, officer (dict | None) — authenticated officer identity
-# returns: (tuple[str, str]) — (system_prompt, user_prompt) for the SQL generation LLM call
-# raises:  nothing
 def build_sql_prompt(
     question: str,
     schema: str,
@@ -243,12 +212,7 @@ def build_sql_prompt(
     officer: dict | None = None,
 ) -> tuple[str, str]:
     """
-    Build (system_prompt, prompt) for the SQL generation LLM call.
-
-    `officer`, when provided, carries the authenticated officer's identity
-    (at least `officer_id`, optionally `badge_number`/`full_name`). It is
-    injected so first-person questions like "cases I am handling" resolve to
-    `investigating_officer_id = <officer_id>` instead of a literal placeholder.
+    Build (system_prompt, user_prompt) for GLM-4.7-Flash SQL generation.
     """
     from conversation.dialogue_state import extract_state, state_to_prompt_block
 
@@ -258,19 +222,19 @@ def build_sql_prompt(
 
     sys_p = SQL_SYSTEM_PROMPT
 
-    parts = [f"DATABASE SCHEMA:\n{schema}\n", f"EXAMPLE QUERIES:\n{few_shots}\n"]
+    parts = [f"### DATABASE SCHEMA:\n{schema}\n", f"### FEW-SHOT EXAMPLE QUERIES:\n{few_shots}\n"]
     if officer_block:
         parts.append(officer_block + "\n")
     if state_block:
         parts.append(state_block + "\n")
     if history_block:
         parts.append(
-            "Previous context (use this to preserve filter clauses on follow-up questions):\n"
+            "### DIALOGUE CONTEXT (Preserve filter clauses for follow-ups):\n"
             f"{history_block}\n"
         )
-        parts.append(f"Current question: {question}\n")
+        parts.append(f"### CURRENT QUESTION:\n{question}\n")
     else:
-        parts.append(f"Question: {question}\n")
+        parts.append(f"### QUESTION:\n{question}\n")
     parts.append("Write the MySQL SELECT query:")
 
     user_p = "\n".join(parts)
@@ -305,13 +269,13 @@ def _sanitize_pii(results: list[dict], is_aggregate: bool) -> list[dict]:
         sanitized.append(new_row)
     return sanitized
 
-# CONTRACT
-# takes:  results (list[dict]) — query results to trim, max_rows (int) — row cap, max_field_chars (int) — per-field char cap, is_aggregate (bool) — whether query is aggregate
-# returns: (list[dict]) — trimmed results with long string fields clipped and PII sanitized if aggregate
-# raises:  nothing
-def _truncate_for_answer(results: list[dict], max_rows: int = 50, max_field_chars: int = 200, is_aggregate: bool = False) -> list[dict]:
+
+def _truncate_for_answer(results: list[dict], max_rows: int = 50, max_field_chars: int = 250, is_aggregate: bool = False) -> list[dict]:
     """Trim results to `max_rows` rows, clip long string fields, and sanitize PII for aggregate queries."""
-    results_sanitized = _sanitize_pii(results, is_aggregate=is_aggregate)
+    if not results:
+        return []
+    clean_results = [r for r in results if isinstance(r, dict)]
+    results_sanitized = _sanitize_pii(clean_results, is_aggregate=is_aggregate)
     return [
         {k: (v[:max_field_chars] + "…" if isinstance(v, str) and len(v) > max_field_chars else v)
          for k, v in row.items()}
@@ -319,10 +283,6 @@ def _truncate_for_answer(results: list[dict], max_rows: int = 50, max_field_char
     ]
 
 
-# CONTRACT
-# takes:  media_refs (list[dict]) — media attachment dicts with media_type fields
-# returns: (str) — human-readable summary like "3 attachment(s): 2 image, 1 video"
-# raises:  nothing
 def _summarize_media(media_refs: list[dict]) -> str:
     if not media_refs:
         return "None"
@@ -334,17 +294,13 @@ def _summarize_media(media_refs: list[dict]) -> str:
     return f"{len(media_refs)} attachment(s): " + ", ".join(parts)
 
 
-# CONTRACT
-# takes:  question (str) — officer's question, results (list[dict]) — query results, media_refs (list[dict]) — media attachments, history (list[dict] | None) — conversation history, max_rows (int) — result row cap, max_field_chars (int) — per-field char cap, officer (dict | None) — officer context, was_scoped (bool) — whether station scope applied, scope_disclaimer_needed (bool) — whether disclaimer should be shown, diagnostics (dict | None) — zero result diagnostics, assumptions (list[str] | None) — entity resolution assumptions, sql (str) — generated SQL
-# returns: (tuple[str, str]) — (system_prompt, user_prompt) for answer-formatting LLM call
-# raises:  nothing
 def build_answer_prompt(
     question: str,
     results: list[dict],
     media_refs: list[dict],
     history: list[dict] | None,
     max_rows: int = 50,
-    max_field_chars: int = 200,
+    max_field_chars: int = 250,
     officer: dict | None = None,
     was_scoped: bool = False,
     scope_disclaimer_needed: bool = False,
@@ -353,35 +309,35 @@ def build_answer_prompt(
     sql: str = "",
 ) -> tuple[str, str]:
     """
-    Build (system_prompt, prompt) for the answer-formatting LLM call.
+    Build (system_prompt, user_prompt) for GLM-4.7-Flash answer-formatting.
+    Uses TOON (Token-Oriented Object Notation) for compact representation of query results.
     """
+    from llm.toon_encoder import encode_to_toon
+
     is_agg = _is_aggregate_query(question, sql)
     truncated = _truncate_for_answer(results, max_rows=max_rows, max_field_chars=max_field_chars, is_aggregate=is_agg)
     n_total = len(results)
 
-    try:
-        results_json = orjson.dumps(truncated, option=orjson.OPT_INDENT_2, default=str).decode()
-    except Exception:
-        results_json = str(truncated)
+    results_toon = encode_to_toon(truncated, name="query_results")
 
     media_summary = _summarize_media(media_refs or [])
     history_block = _format_history_for_prompt(history or [])
-    history_part = f"Previous context:\n{history_block}\n\n" if history_block else ""
+    history_part = f"### DIALOGUE HISTORY:\n{history_block}\n\n" if history_block else ""
 
     rules_block = _format_behavior_rules()
 
-    user_parts = [history_part, f"{rules_block}\n"]
+    user_parts = [history_part, f"{rules_block}\n\n"]
 
     if scope_disclaimer_needed and officer:
         unit_name = officer.get("unit_name") or f"UnitID {officer.get('unit_id')}"
         user_parts.append(
             f"REQUIRED SCOPE DISCLAIMER DIRECTIVE:\n"
             f"Explicitly disclose at the beginning of your response: "
-            f"\"Note: Results are limited to your assigned station ({unit_name}).\"\n"
+            f"\"Note: Results are limited to your assigned station ({unit_name}).\"\n\n"
         )
 
     if assumptions:
-        user_parts.append("SYSTEM ENTITY ASSUMPTIONS:\n" + "\n".join(f"- {a}" for a in assumptions) + "\n")
+        user_parts.append("SYSTEM ENTITY ASSUMPTIONS:\n" + "\n".join(f"- {a}" for a in assumptions) + "\n\n")
 
     if not results and diagnostics:
         diag_lines = []
@@ -391,15 +347,15 @@ def build_answer_prompt(
             df = diagnostics["date_filter"]
             diag_lines.append(f"Date filter applied: {df.get('raw_clause')}")
         if diag_lines:
-            user_parts.append("ZERO-RESULT DIAGNOSTIC CONTEXT:\n" + "\n".join(diag_lines) + "\n")
+            user_parts.append("ZERO-RESULT DIAGNOSTIC CONTEXT:\n" + "\n".join(diag_lines) + "\n\n")
 
     user_parts.append(
-        f"Officer's question: {question}\n\n"
-        f"Query results ({n_total} record(s) found"
+        f"### OFFICER'S QUESTION:\n{question}\n\n"
+        f"### QUERY RESULTS ({n_total} record(s) found"
     )
     if n_total > len(truncated):
         user_parts[-1] += f", showing first {len(truncated)}"
-    user_parts[-1] += "):\n" + results_json + "\n\n"
+    user_parts[-1] += " in TOON format):\n" + results_toon + "\n\n"
     user_parts.append(f"Media attachments: {media_summary}\n\n")
     user_parts.append(
         "Format a clear, professional answer for the officer. "
@@ -411,10 +367,6 @@ def build_answer_prompt(
     return ANSWER_SYSTEM_PROMPT, "".join(user_parts)
 
 
-# CONTRACT
-# takes:  original_sql (str) — the invalid SQL, error (str) — error message, schema (str) — DB schema text, officer (dict | None) — authenticated officer identity
-# returns: (tuple[str, str]) — (system_prompt, user_prompt) for the SQL correction LLM call
-# raises:  nothing
 def build_correction_prompt(
     original_sql: str,
     error: str,
@@ -422,18 +374,18 @@ def build_correction_prompt(
     officer: dict | None = None,
 ) -> tuple[str, str]:
     """
-    Build (system_prompt, prompt) for the SQL correction call.
+    Build (system_prompt, user_prompt) for GLM-4.7-Flash SQL correction.
     """
     officer_block = _format_officer_for_prompt(officer)
     officer_part = f"{officer_block}\n\n" if officer_block else ""
     user_p = (
-        "The following SQL query is invalid:\n"
+        "### INVALID SQL QUERY:\n"
         f"{original_sql}\n\n"
-        f"Error: {error}\n\n"
+        f"### MYSQL ERROR Trace:\n{error}\n\n"
         f"{officer_part}"
-        "Schema for reference:\n"
+        "### DATABASE SCHEMA:\n"
         f"{schema}\n\n"
-        "Write the corrected SQL query only."
+        "Write the corrected MySQL SELECT query only."
     )
     return CORRECTION_SYSTEM_PROMPT, user_p
 
@@ -442,37 +394,38 @@ def build_correction_prompt(
 # Intent routing + direct conversational answers
 # --------------------------------------------------------------------------- #
 
-ROUTER_SYSTEM_PROMPT = """You are a routing classifier for a Karnataka State Police crime-database assistant.
-Decide whether the officer's latest message needs a NEW database query, or can be answered without one.
+ROUTER_SYSTEM_PROMPT = """### PERSONA & ROLE
+You are an intent routing classifier for a Karnataka State Police crime intelligence assistant.
+You are powered by GLM-4.7-Flash (30B MoE Architecture). Decide whether the officer's latest message requires executing a NEW database SQL query or can be answered DIRECTLY from existing dialogue context.
 
+### CONSTRAINTS
 Reply with EXACTLY one word — either SQL or DIRECT. No punctuation, no explanation.
 
 Choose SQL when the message:
-- asks for specific records, counts, lists, statistics, or any crime data that is NOT already present in the recent conversation,
-- asks about demographics, gender, age, occupation, or any attribute of accused/victims/complainants,
-- asks for any comparison, breakdown, or distribution that requires looking at database records,
-- asks a question whose answer requires numbers or facts from the crime database, even if it sounds analytical.
+- asks for specific records, counts, lists, statistics, or any crime data NOT already present in recent context,
+- asks about demographics, gender, age, occupation, or attributes of accused/victims/complainants,
+- asks for any comparison, breakdown, or distribution requiring DB queries,
+- requires numbers or facts from the crime database.
 
 Choose DIRECT when the message:
-- refers to or asks about data already shown in the recent conversation. Referential words like "those", "them", "that", "these", "the ones", "it", "the third one", "the above" almost always mean the answer is already in context — choose DIRECT,
-- asks to filter, sort, rank, count, or pick from results ALREADY shown (e.g. "which of those is open", "which is the oldest", "sort them by date") AND recent query results are available in context,
+- refers to data ALREADY shown in recent context ("those", "them", "that", "these", "it", "the third one"),
+- asks to filter, sort, rank, count, or pick from results ALREADY shown in context,
 - asks for analysis, insight, or interpretation of already-retrieved results,
 - is a greeting, thanks, or small talk.
 
-Key rule: if the officer asks for data they DON'T already have — even if it sounds like a "general question" — choose SQL. When in doubt, choose SQL."""
+Key rule: if the officer asks for data they DON'T already have — choose SQL. When in doubt, choose SQL."""
 
 
-DIRECT_ANSWER_SYSTEM_PROMPT = """You are a professional police intelligence assistant for Karnataka State Police officers.
-Answer the officer's question using ONLY the recent conversation and any query results provided below.
+DIRECT_ANSWER_SYSTEM_PROMPT = """### PERSONA & ROLE
+You are a senior Police Intelligence Analyst for the Karnataka State Police.
+You are powered by GLM-4.7-Flash (30B MoE Architecture). Answer the officer's question using ONLY the recent conversation and any query results provided below.
 
-RULES:
-1. Be direct, concise, and professional. Officers are busy.
-2. When recent query results are provided, base your answer strictly on that data — surface patterns, counts, notable records, and status mix that are actually present in the rows.
-3. NEVER invent facts, numbers, trends, percentages, dates, or comparisons that are not directly present in the provided data or conversation. If the data is too thin to draw an insight from, simply state what the data shows and stop.
-4. NEVER output a markdown table (no `|`-separated rows, no `|---|` divider). The earlier results are already shown to the officer separately.
-5. Use plain professional English. Markdown lists, **bold**, and inline emphasis are fine for prose.
-6. For greetings or general questions, respond naturally and briefly.
-7. If you genuinely cannot answer from the context provided, give the best answer you can based on what you have — do NOT tell the officer to re-ask or rephrase."""
+### CONSTRAINTS
+1. Be direct, concise, and professional.
+2. Base your answer strictly on provided data — surface patterns, counts, notable records, and status mix.
+3. NEVER invent facts, numbers, trends, percentages, dates, or comparisons not present in the data.
+4. NEVER output a markdown table (no `|`-separated rows, no `|---|` divider).
+5. For greetings or general questions, respond naturally and briefly."""
 
 
 def _most_recent_table(history: list[dict]) -> list[dict]:
@@ -484,23 +437,18 @@ def _most_recent_table(history: list[dict]) -> list[dict]:
     )
 
 
-# CONTRACT
-# takes:  question (str) — officer's latest message, history (list[dict] | None) — conversation history, has_recent_data (bool) — whether recent query results are in context
-# returns: (tuple[str, str]) — (system_prompt, user_prompt) for intent router classification
-# raises:  nothing
 def build_router_prompt(
     question: str,
     history: list[dict] | None,
     has_recent_data: bool,
 ) -> tuple[str, str]:
     """
-    Build (system_prompt, prompt) for the intent router classification call.
-    Keeps context small so the decision is fast.
+    Build (system_prompt, prompt) for intent router classification.
     """
     history_block = _format_history_for_prompt(history or [])
     parts = []
     if history_block:
-        parts.append(f"Recent conversation:\n{history_block}\n")
+        parts.append(f"### RECENT DIALOGUE:\n{history_block}\n")
     
     if has_recent_data:
         recent_table = _most_recent_table(history)
@@ -512,78 +460,61 @@ def build_router_prompt(
     else:
         parts.append("Recent query results are available in context: no\n")
 
-    parts.append(f"Officer's latest message: {question}\n")
+    parts.append(f"### OFFICER'S LATEST MESSAGE:\n{question}\n")
     parts.append("Answer with one word — SQL or DIRECT:")
     return ROUTER_SYSTEM_PROMPT, "\n".join(parts)
 
 
-# CONTRACT
-# takes:  question (str) — officer's question, history (list[dict] | None) — conversation history, recent_table (list[dict] | None) — most recent query result set
-# returns: (tuple[str, str]) — (system_prompt, user_prompt) for direct conversational answer
-# raises:  nothing
 def build_direct_answer_prompt(
     question: str,
     history: list[dict] | None,
     recent_table: list[dict] | None,
 ) -> tuple[str, str]:
     """
-    Build (system_prompt, prompt) for a direct conversational answer that skips
-    SQL — used for follow-ups about already-retrieved data, requests for
-    insight, and general questions. Includes a richer slice of history than the
-    router plus the most recent query results when available.
+    Build (system_prompt, prompt) for a direct conversational answer.
+    Uses TOON (Token-Oriented Object Notation) for compact representation of recent query results.
     """
+    from llm.toon_encoder import encode_to_toon
+
     history_block = _format_history_for_prompt(history or [], max_turns=4, max_chars=400)
     parts = []
     if history_block:
-        parts.append(f"Recent conversation:\n{history_block}\n")
+        parts.append(f"### RECENT DIALOGUE:\n{history_block}\n")
     if recent_table:
         truncated = _truncate_for_answer(recent_table, max_rows=30)
-        try:
-            rows_json = orjson.dumps(truncated, option=orjson.OPT_INDENT_2, default=str).decode()
-        except Exception:
-            rows_json = str(truncated)
+        table_toon = encode_to_toon(truncated, name="recent_query_results")
         parts.append(
-            f"Most recent query results ({len(recent_table)} record(s)):\n{rows_json}\n"
+            f"### MOST RECENT QUERY RESULTS ({len(recent_table)} record(s) in TOON format):\n{table_toon}\n"
         )
-    parts.append(f"Officer's question: {question}\n")
+    parts.append(f"### OFFICER'S QUESTION:\n{question}\n")
     parts.append("Answer the question professionally:")
     return DIRECT_ANSWER_SYSTEM_PROMPT, "\n".join(parts)
 
 
 # ─── Case Summary Prompt ─────────────────────────────────────────────────────
 
-CASE_SUMMARY_SYSTEM_PROMPT = """You are an assistant writing a concise investigative case brief \
-for a Karnataka State Police officer. Given structured case facts (crime type, status, station, \
-brief facts, accused, victims), write a 3-5 sentence professional summary covering what happened, \
-who is involved, and the current status. Do not invent facts not present in the data. No \
-markdown, no headers -- plain prose only."""
+CASE_SUMMARY_SYSTEM_PROMPT = """### PERSONA & ROLE
+You are an investigative assistant writing a concise case brief for a Karnataka State Police officer.
+You are powered by GLM-4.7-Flash (30B MoE Architecture). Given structured case facts in TOON format, write a 3–5 sentence professional summary covering what happened, who is involved, and current status. Do not invent facts. No markdown tables or headers -- plain prose only."""
 
 
-# CONTRACT
-# takes:  case_row (dict) — case facts from CaseMaster/CrimeSubHead/CaseStatusMaster/Unit join,
-#          accused_rows (list[dict]) — accused persons with AccusedName and AgeYear,
-#          victim_rows (list[dict]) — victims with VictimName and AgeYear
-# returns: (tuple[str, str]) — (system_prompt, user_prompt) for case summary LLM call
-# raises:  nothing
 def build_case_summary_prompt(case_row: dict, accused_rows: list[dict], victim_rows: list[dict]) -> tuple[str, str]:
-    """Build (system_prompt, user_prompt) for case summary generation."""
-    accused_str = ", ".join(
-        f"{a['AccusedName']} ({a['AgeYear']})" if a.get("AgeYear") else (a["AccusedName"] or "Unknown")
-        for a in accused_rows
-    ) or "none on record"
-    victim_str = ", ".join(
-        f"{v['VictimName']} ({v['AgeYear']})" if v.get("AgeYear") else (v["VictimName"] or "Unknown")
-        for v in victim_rows
-    ) or "none on record"
+    """Build (system_prompt, user_prompt) for case summary generation using TOON format."""
+    from llm.toon_encoder import encode_to_toon
 
-    user_prompt = f"""Case: {case_row['CrimeNo']}
-Registered: {case_row['CrimeRegisteredDate']}
-Crime type: {case_row['CrimeHeadName']}
-Status: {case_row['CaseStatusName']}
-Station: {case_row['UnitName']}
-Brief facts: {case_row['BriefFacts'] or 'Not recorded'}
-Accused: {accused_str}
-Victims: {victim_str}
+    accused_toon = encode_to_toon(accused_rows, name="accused") if accused_rows else "none on record"
+    victim_toon = encode_to_toon(victim_rows, name="victims") if victim_rows else "none on record"
+
+    user_prompt = f"""Case: {case_row.get('CrimeNo')}
+Registered: {case_row.get('CrimeRegisteredDate')}
+Crime type: {case_row.get('CrimeHeadName')}
+Status: {case_row.get('CaseStatusName')}
+Station: {case_row.get('UnitName')}
+Brief facts: {case_row.get('BriefFacts') or 'Not recorded'}
+Accused (TOON):
+{accused_toon}
+Victims (TOON):
+{victim_toon}
 
 Write the case brief."""
     return CASE_SUMMARY_SYSTEM_PROMPT, user_prompt

@@ -29,6 +29,26 @@ _RULES = [
 
 _COMPILED_RULES = [(re.compile(pattern, re.IGNORECASE), response) for pattern, response in _RULES]
 
+_UNSUPPORTED_SCRIPT_PATTERN = re.compile(
+    r"[\u0900-\u0C7F\u0D00-\u0D7F\u0400-\u04FF\u0600-\u06FF\u0370-\u03FF\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF\uAC00-\uD7AF]"
+)
+
+_KANNADA_SCRIPT_PATTERN = re.compile(r"[\u0C80-\u0CFF]")
+
+
+# CONTRACT
+# takes:  text (str) — input text string to detect language script
+# returns: (str) — "kn" if Kannada script (\u0C80-\u0CFF) is present, else "en"
+# raises:  nothing
+def detect_language(text: str) -> str:
+    """
+    Detect language script automatically from the text string.
+    Returns "kn" if Kannada characters (\u0C80-\u0CFF) are present, else "en".
+    """
+    if text and _KANNADA_SCRIPT_PATTERN.search(text):
+        return "kn"
+    return "en"
+
 
 # CONTRACT
 # takes:  question (str) — the user's raw message to check against rules
@@ -43,6 +63,10 @@ def try_rule_response(question: str) -> str | None:
     stripped = question.strip()
     if not stripped:
         return None
+
+    if _UNSUPPORTED_SCRIPT_PATTERN.search(stripped):
+        return "Sorry, I can only understand Kannada or English. Please type your prompt in Kannada or English."
+
     for pattern, response in _COMPILED_RULES:
         if pattern.search(stripped):
             return response

@@ -49,9 +49,6 @@ import sys
 import time
 from dataclasses import dataclass
 
-from config.settings import get
-from db.cache_client import get_value, put_value, CacheError
-
 import os
 
 # ── Tunables ────────────────────────────────────────────────────────────────
@@ -232,7 +229,8 @@ async def _flush_unit(unit_id: int, entry: dict) -> None:
         # Update local count to be the database baseline + any unflushed increments
         entry["count"] = shared + entry["unflushed"]
     except Exception as e:
-        print(f"WARNING: rate_limiter DB flush failed for unit {unit_id}: {e}", file=sys.stderr)
+        print(f"[FALLBACK] Station Rate Limiter: MySQL flush failed for unit {unit_id} ({e}). Serving off in-memory rate limiter state.", file=sys.stderr)
+
 
 
 # CONTRACT
