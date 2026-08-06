@@ -1,0 +1,24 @@
+# Block AI scrapers from harvesting portal mock assets
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ChatGPT-User
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+# Allow standard search engines for visibility, but disallow API paths
+User-agent: *
+Disallow: /api/
+Allow: /
+Sitemap: https://datathon-60074122671.development.catalystserverless.in/sitemap.xml

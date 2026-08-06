@@ -1,0 +1,12 @@
+# KSP Crime Intelligence Portal
+
+Secure internal portal, crime pattern analytics, and operational dashboard for Karnataka State Police (KSP).
+
+## Key Features
+
+- **NL2SQL Query Pipeline:** Direct natural language to relational SQL query translation with auto-correct capability.
+- **RAG Document Search:** Modus Operandi (MO) and case file searches grounded on uploaded pattern briefs and SOPs.
+- **Dynamic Network Graphs:** Interactive relationship mappings centered on FIR IDs and Accused persons.
+- **Forensic Evidence Timeline:** Timeline visualizer and attachments viewer for images, audio, video, and PDF documents.
+- **Trends & Forecasts:** Real-time analytics charts and ARIMA-based crime rate projections.
+- **Zia Voice Integration:** Multi-lingual speech-to-text transcription, text-to-speech synthesis, and automatic translation services.

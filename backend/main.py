@@ -175,8 +175,10 @@ app = FastAPI(
     default_response_class=ORJSONResponse,  # faster JSON serialization on chat/API payloads
 )
 
-from middleware.exception_handler import global_exception_handler
+from fastapi.exceptions import HTTPException
+from middleware.exception_handler import global_exception_handler, http_exception_handler
 app.add_exception_handler(Exception, global_exception_handler)
+app.add_exception_handler(HTTPException, http_exception_handler)
 
 
 

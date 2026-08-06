@@ -1,25 +1,110 @@
 <!doctype html>
 <html lang="en">
-
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KSP Crime Intelligence</title>
+  
+  <title>KSP Crime Intelligence Portal</title>
+  <meta name="description" content="Secure crime intelligence dashboard, NL2SQL query pipeline, RAG-grounded document search, and offender risk analysis for Karnataka State Police (KSP)." />
+  <link rel="canonical" href="https://datathon-60074122671.development.catalystserverless.in" />
+
+  <!-- OpenGraph Metadata -->
+  <meta property="og:title" content="KSP Crime Intelligence Portal" />
+  <meta property="og:description" content="Secure internal investigation dashboard and intelligence query pipeline for Karnataka State Police." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://datathon-60074122671.development.catalystserverless.in" />
+  <meta property="og:image" content="/logo.jpeg" />
+
+  <!-- Twitter Metadata -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="KSP Crime Intelligence Portal" />
+  <meta name="twitter:description" content="Secure internal investigation dashboard and intelligence query pipeline for Karnataka State Police." />
+  <meta name="twitter:image" content="/logo.jpeg" />
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "KSP Crime Intelligence Portal",
+    "description": "Secure crime intelligence dashboard, query pipeline, and investigation portal for Karnataka State Police.",
+    "applicationCategory": "GovernmentApplication",
+    "operatingSystem": "All"
+  }
+  </script>
+
   <link rel="icon" type="image/png" href="/icon.png" />
   <link rel="apple-touch-icon" href="/icon.png" />
+  
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link
-    href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400..800;1,400..800&family=Inter:wght@300;400;500;600;700&family=Noto+Sans+Kannada:wght@300;400;500;600;700&display=swap"
-    rel="stylesheet">
-  <link rel="preload" as="style"
-    href="https://fonts.googleapis.com/css2?family=Noto+Sans+Kannada:wght@400;500;600&display=swap"
-    onload="this.onload=null;this.rel='stylesheet'">
+  <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400..800;1,400..800&family=Inter:wght@300;400;500;600;700&family=Noto+Sans+Kannada:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Kannada:wght@400;500;600&display=swap" onload="this.onload=null;this.rel='stylesheet'">
 </head>
-
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <!-- View Source & Loading Skeleton (seamlesly mounted over by React) -->
+    <style>
+      .view-source-skeleton {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        background-color: #0b1329;
+        font-family: 'Inter', system-ui, -apple-system, sans-serif;
+        color: #f8fafc;
+        margin: 0;
+        padding: 20px;
+        text-align: center;
+      }
+      .skeleton-logo {
+        width: 80px;
+        height: 80px;
+        margin-bottom: 24px;
+        opacity: 0.85;
+      }
+      .skeleton-title {
+        font-size: 24px;
+        font-weight: 600;
+        margin: 0 0 8px 0;
+        color: #f8fafc;
+        letter-spacing: 0.5px;
+      }
+      .skeleton-subtitle {
+        font-size: 14px;
+        color: #94a3b8;
+        margin: 0 0 32px 0;
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
+      }
+      .skeleton-spinner {
+        width: 32px;
+        height: 32px;
+        border: 3px solid rgba(248, 250, 252, 0.1);
+        border-radius: 50%;
+        border-top-color: #38bdf8;
+        animation: spin 1s linear infinite;
+        margin-bottom: 24px;
+      }
+      .skeleton-text {
+        font-size: 14px;
+        color: #64748b;
+        max-width: 400px;
+        line-height: 1.6;
+      }
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
+    <div class="view-source-skeleton">
+      <img src="/icon.png" alt="KSP Logo" class="skeleton-logo" onerror="this.style.display='none'" />
+      <h1 class="skeleton-title">KSP Crime Intelligence Portal</h1>
+      <p class="skeleton-subtitle">Secure Access Environment</p>
+      <div class="skeleton-spinner"></div>
+      <p class="skeleton-text">Loading portal modules and initializing secure analytics workspace. Authorized personnel only.</p>
+    </div>
+  </div>
   <script type="module" src="/src/main.jsx"></script>
 </body>
-
 </html>

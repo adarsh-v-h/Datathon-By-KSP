@@ -11,6 +11,9 @@ export default defineConfig({
   // scripts and styles resolve correctly under /app/ (absolute "/assets/..."
   // would 404). Relative base also keeps local `vite preview` working.
   base: './',
+  build: {
+    sourcemap: false,
+  },
   server: {
     port: 5173,
     proxy: {

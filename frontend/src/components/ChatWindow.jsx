@@ -649,7 +649,7 @@ export default function ChatWindow({ officer, onLogout }) {
         ) : (
           <div className="chat-area">
             <div className="chat-header">
-              <h2 className="chat-header__title">{currentSessionTitle || 'Conversation'}</h2>
+              <h1 className="chat-header__title">{currentSessionTitle || 'Conversation'}</h1>
               <button
                 type="button"
                 className="chat-header__export-btn"

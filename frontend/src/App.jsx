@@ -16,6 +16,17 @@ export default function App() {
     }
   }, [isAuthenticated])
 
+  // Dynamically update browser tab title depending on current view state
+  useEffect(() => {
+    if (isAuthenticated) {
+      document.title = 'Secure Dashboard | KSP Crime Intelligence'
+    } else if (showLogin) {
+      document.title = 'Secure Login | KSP Crime Intelligence'
+    } else {
+      document.title = 'KSP Crime Intelligence Portal'
+    }
+  }, [isAuthenticated, showLogin])
+
   // Already authenticated -> go straight to chat
   if (isAuthenticated) {
     return <ChatWindow officer={officer} onLogout={logout} />

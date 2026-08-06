@@ -11,11 +11,33 @@ import traceback
 from datetime import datetime, timezone
 
 from fastapi import Request
+from fastapi.exceptions import HTTPException
 from fastapi.responses import ORJSONResponse
 
 
 def _log(msg: str) -> None:
     print(f"[ErrorHandler] {msg}", file=sys.stderr, flush=True)
+
+
+async def http_exception_handler(request: Request, exc: HTTPException) -> ORJSONResponse:
+    """
+    Format standard FastAPI/Starlette HTTPExceptions (like 404 Not Found)
+    into structured, API-compliant JSON payloads.
+    """
+    path = request.url.path
+    status_code = exc.status_code
+    error_code = "NotFound" if status_code == 404 else "HttpException"
+    
+    return ORJSONResponse(
+        status_code=status_code,
+        content={
+            "error": error_code,
+            "message": exc.detail or "The requested resource could not be found.",
+            "detail": exc.detail or "The requested resource could not be found.",
+            "path": path,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+    )
 
 
 async def global_exception_handler(request: Request, exc: Exception) -> ORJSONResponse:
