@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import TextareaAutosize from 'react-textarea-autosize'
 import { IconArrowUp, IconPaperclip } from './Icons.jsx'
 import VoiceInput from './VoiceInput.jsx'
 import { useLang } from '../context/LangContext.jsx'
@@ -132,14 +133,6 @@ export default function Composer({
     requestAnimationFrame(() => textareaRef.current?.focus())
   }
 
-  // Auto-resize textarea up to 160px, then scroll.
-  useEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, COMPOSER_MAX_HEIGHT)}px`
-  }, [value])
-
   function handleKeyDown(e) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -210,7 +203,7 @@ export default function Composer({
         )}
 
         <div className="composer-box">
-          <textarea
+          <TextareaAutosize
             ref={textareaRef}
             className="composer-textarea"
             placeholder={
@@ -222,7 +215,7 @@ export default function Composer({
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={inputDisabled}
-            rows={1}
+            maxRows={6}
           />
 
           <div className="composer-actions">

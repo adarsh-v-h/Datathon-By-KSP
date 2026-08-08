@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import { fetchCaseTimeline, fetchCaseSummary, fetchSimilarCases, AuthError } from '../api/decisionSupport'
 
 const TABS = ['Timeline', 'Summary', 'Similar Cases']
@@ -126,21 +127,30 @@ function CaseCard({ caseId, onAuthExpired }) {
 // throws:  never
 export default function CaseDetailPanel({ caseIds = [], onClose, onAuthExpired }) {
   return (
-    <div className="case-detail-panel">
-      <header className="case-detail-panel__header">
-        <h2>
-          {caseIds.length === 1
-            ? `Case #${caseIds[0]}`
-            : `${caseIds.length} Cases`}
-        </h2>
-        <button onClick={onClose} aria-label="Close case details">×</button>
-      </header>
+    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay case-detail-overlay" />
+        <Dialog.Content className="case-detail-panel">
+          <header className="case-detail-panel__header">
+            <Dialog.Title asChild>
+              <h2>
+                {caseIds.length === 1
+                  ? `Case #${caseIds[0]}`
+                  : `${caseIds.length} Cases`}
+              </h2>
+            </Dialog.Title>
+            <Dialog.Close asChild>
+              <button aria-label="Close case details">×</button>
+            </Dialog.Close>
+          </header>
 
-      <div className="case-detail-panel__scroll">
-        {caseIds.map((id) => (
-          <CaseCard key={id} caseId={id} onAuthExpired={onAuthExpired} />
-        ))}
-      </div>
-    </div>
+          <div className="case-detail-panel__scroll">
+            {caseIds.map((id) => (
+              <CaseCard key={id} caseId={id} onAuthExpired={onAuthExpired} />
+            ))}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

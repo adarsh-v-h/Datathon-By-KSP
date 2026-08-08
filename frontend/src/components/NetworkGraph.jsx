@@ -11,6 +11,7 @@ returned {nodes, edges} with vis-network. Shows loading / empty / error states.
 The network instance is destroyed on unmount to avoid leaking canvas/listeners.
 */
 import { useEffect, useRef, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import { Network, DataSet } from 'vis-network/standalone'
 import { getToken } from '../api/auth.js'
 import { API_BASE } from '../config.js'
@@ -169,27 +170,34 @@ export default function NetworkGraph({ firId, accusedId, onClose }) {
   }, [firId, accusedId])
 
   return (
-    <div className="graph-overlay" onClick={onClose}>
-      <div className="graph-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="graph-panel-header">
-          <span>Network Analysis</span>
-          <button
-            className="graph-close-btn"
-            onClick={onClose}
-            aria-label="Close network analysis"
-            type="button"
-          >
-            ×
-          </button>
-        </div>
-        {loading ? <div className="graph-loading">Loading network...</div> : null}
-        {error ? <div className="graph-error">{error}</div> : null}
-        <div
-          ref={containerRef}
-          className="graph-canvas"
-          style={{ visibility: loading || error ? 'hidden' : 'visible' }}
-        />
-      </div>
-    </div>
+    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="graph-overlay">
+          <Dialog.Content className="graph-panel">
+            <div className="graph-panel-header">
+              <Dialog.Title asChild>
+                <span>Network Analysis</span>
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button
+                  className="graph-close-btn"
+                  aria-label="Close network analysis"
+                  type="button"
+                >
+                  ×
+                </button>
+              </Dialog.Close>
+            </div>
+            {loading ? <div className="graph-loading">Loading network...</div> : null}
+            {error ? <div className="graph-error">{error}</div> : null}
+            <div
+              ref={containerRef}
+              className="graph-canvas"
+              style={{ visibility: loading || error ? 'hidden' : 'visible' }}
+            />
+          </Dialog.Content>
+        </Dialog.Overlay>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

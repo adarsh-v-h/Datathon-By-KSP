@@ -196,6 +196,25 @@ export default function ChatWindow({ officer, onLogout }) {
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
   }, [])
 
+  const handleResizeKeyDown = useCallback((e) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      setSidebarWidth((w) => Math.max(SIDEBAR_MIN_WIDTH, w - 10))
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      setSidebarWidth((w) => Math.min(SIDEBAR_MAX_WIDTH, w + 10))
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      setSidebarWidth(SIDEBAR_MIN_WIDTH)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      setSidebarWidth(SIDEBAR_MAX_WIDTH)
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      setSidebarCollapsed((c) => !c)
+    }
+  }, [])
+
   useEffect(() => {
     if (!sessionError) return
     const timer = setTimeout(() => setSessionError(null), 5000)
@@ -594,9 +613,14 @@ export default function ChatWindow({ officer, onLogout }) {
             onMouseDown={handleResizeStart}
             onTouchStart={handleResizeStart}
             onDoubleClick={handleResizeReset}
+            onKeyDown={handleResizeKeyDown}
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize sidebar"
+            aria-valuenow={sidebarWidth}
+            aria-valuemin={SIDEBAR_MIN_WIDTH}
+            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            tabIndex={0}
             title="Drag to resize"
           />
         )}

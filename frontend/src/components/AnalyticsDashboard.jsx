@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import TrendChart from './TrendChart'
 import {
   fetchMonthlyTrend,
@@ -139,13 +140,20 @@ export default function AnalyticsDashboard({ onAuthExpired, onClose }) {
   }
 
   return (
-    <div className="analytics-dashboard">
-      <header className="analytics-dashboard__header">
-        <h2>Crime Pattern &amp; Trend Analytics</h2>
-        <button className="analytics-dashboard__close" onClick={onClose} aria-label="Close analytics">
-          ×
-        </button>
-      </header>
+    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay analytics-overlay" />
+        <Dialog.Content className="analytics-dashboard">
+          <header className="analytics-dashboard__header">
+            <Dialog.Title asChild>
+              <h2>Crime Pattern &amp; Trend Analytics</h2>
+            </Dialog.Title>
+            <Dialog.Close asChild>
+              <button className="analytics-dashboard__close" aria-label="Close analytics">
+                ×
+              </button>
+            </Dialog.Close>
+          </header>
 
       <PanelState isLoading={isLoading} error={error} />
 
@@ -456,6 +464,8 @@ export default function AnalyticsDashboard({ onAuthExpired, onClose }) {
           )}
         </div>
       )}
-    </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
