@@ -13,6 +13,7 @@ import bcrypt
 from fastapi import Depends, HTTPException, status, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
+from pydantic import BaseModel
 
 from config.settings import get
 
@@ -23,6 +24,20 @@ ALGORITHM = "HS256"
 # SSE route can fall back to a `?token=` query parameter (EventSource can't
 # set custom headers).
 _security = HTTPBearer(auto_error=False)
+
+
+class OfficerContext(BaseModel):
+    officer_id: int
+    badge_number: str
+    role: str
+    unit_id: int | None = None
+    unit_name: str | None = None
+
+    def __getitem__(self, item):
+        return getattr(self, item)
+
+    def get(self, item, default=None):
+        return getattr(self, item, default)
 
 
 # CONTRACT
@@ -92,29 +107,30 @@ def verify_token(token: str) -> dict:
 
 # CONTRACT
 # takes:  credentials (HTTPAuthorizationCredentials | None) — Bearer token from Authorization header
-# returns: (dict) — decoded JWT payload for the authenticated officer
+# returns: (OfficerContext) — validated OfficerContext model instance
 # raises:  HTTPException — when no credentials or token invalid (401)
 async def get_current_officer(
     credentials: HTTPAuthorizationCredentials | None = Depends(_security),
-) -> dict:
+) -> OfficerContext:
     """
     Dependency for protected routes that receive the token in the
     `Authorization: Bearer ...` header. Returns the decoded payload.
     """
     if credentials is None or not credentials.credentials:
         raise _unauthorized("Missing Authorization header.")
-    return verify_token(credentials.credentials)
+    payload = verify_token(credentials.credentials)
+    return OfficerContext(**payload)
 
 
 # CONTRACT
 # takes:  request (Request) — the incoming HTTP request, credentials (HTTPAuthorizationCredentials | None) — Bearer token from header, token (str | None) — fallback JWT from query param
-# returns: (dict) — decoded JWT payload for the authenticated officer
+# returns: (OfficerContext) — validated OfficerContext model instance
 # raises:  HTTPException — when no token found in header or query param (401)
 async def get_current_officer_sse(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_security),
     token: str | None = Query(default=None),
-) -> dict:
+) -> OfficerContext:
     """
     Same as `get_current_officer` but accepts a `?token=...` query param as a
     fallback so browser EventSource clients (which can't set headers) can
@@ -125,9 +141,11 @@ async def get_current_officer_sse(
       2. ?token=... query parameter
     """
     if credentials and credentials.credentials:
-        return verify_token(credentials.credentials)
+        payload = verify_token(credentials.credentials)
+        return OfficerContext(**payload)
     if token:
-        return verify_token(token)
+        payload = verify_token(token)
+        return OfficerContext(**payload)
     raise _unauthorized("Missing token.")
 
 

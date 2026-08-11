@@ -21,7 +21,8 @@ import re
 import hashlib
 import orjson
 from typing import Any
-from dataclasses import dataclass, field
+from pydantic import BaseModel, Field
+from auth.simple_auth import OfficerContext
 
 from pipeline.rule_engine import try_rule_response
 from pipeline.schema_linker import select_relevant_tables
@@ -69,7 +70,7 @@ class PipelineCache:
 _pipeline_cache = PipelineCache(capacity=1000, ttl_seconds=300)
 
 
-def get_pipeline_cache_key(question: str, history: list[dict] | None, officer: dict | None) -> str:
+def get_pipeline_cache_key(question: str, history: list[dict] | None, officer: OfficerContext | dict | None) -> str:
     q_part = question.strip().lower()
     hist_part = ""
     if history:
@@ -135,17 +136,16 @@ def _log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
-@dataclass
-class PipelineResponse:
+class PipelineResponse(BaseModel):
     answer_text: str = ""
-    table_data: list[dict] = field(default_factory=list)
-    media_attachments: list[dict] = field(default_factory=list)
+    table_data: list[dict] = Field(default_factory=list)
+    media_attachments: list[dict] = Field(default_factory=list)
     sql_generated: str = ""
     graph_available: bool = False
     error: str | None = None
-    suggested_follow_ups: list[str] = field(default_factory=list)
-    assumptions: list[str] = field(default_factory=list)
-    provenance: dict[str, Any] = field(default_factory=dict)
+    suggested_follow_ups: list[str] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    provenance: dict[str, Any] = Field(default_factory=dict)
     degraded_mode: bool = False
     fallback_reason: str | None = None
 
@@ -368,14 +368,16 @@ async def _fallback_rag_direct(
 
 
 # CONTRACT
-# takes:  question (str) — natural language user question, history (list[dict] | None) — prior conversation turns, officer (dict | None) — authenticated officer identity
+# takes:  question (str) — natural language user question, history (list[dict] | None) — prior conversation turns, officer (OfficerContext | dict | None) — authenticated officer identity
 # returns: (PipelineResponse) — complete pipeline response object
 # raises:  nothing (never raises — error details captured in PipelineResponse)
 async def run_pipeline(
     question: str,
     history: list[dict] | None = None,
-    officer: dict | None = None,
+    officer: OfficerContext | dict | None = None,
 ) -> PipelineResponse:
+    if isinstance(officer, dict):
+        officer = OfficerContext(**officer)
     # 1. Check pipeline semantic/exact cache
     cache_key = None
     try:
