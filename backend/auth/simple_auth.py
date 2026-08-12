@@ -27,9 +27,9 @@ _security = HTTPBearer(auto_error=False)
 
 
 class OfficerContext(BaseModel):
-    officer_id: int
-    badge_number: str
-    role: str
+    officer_id: int | None = None
+    badge_number: str | None = None
+    role: str | None = None
     unit_id: int | None = None
     unit_name: str | None = None
 
@@ -41,14 +41,14 @@ class OfficerContext(BaseModel):
 
 
 # CONTRACT
-# takes:  officer_id (int) — EmployeeID, badge_number (str) — KGID identifier, role (str) — employee role,
-#          unit_id (int | None) — the officer's station Unit.UnitID, unit_name (str | None) — station display name
+# takes:  officer_id (int | OfficerContext) — EmployeeID or OfficerContext model, badge_number (str | None) — KGID identifier,
+#          role (str | None) — employee role, unit_id (int | None) — station UnitID, unit_name (str | None) — station display name
 # returns: (str) — signed JWT token with 24-hour expiry
 # raises:  nothing
 def create_access_token(
-    officer_id: int,
-    badge_number: str,
-    role: str,
+    officer_id: int | OfficerContext,
+    badge_number: str | None = None,
+    role: str | None = None,
     unit_id: int | None = None,
     unit_name: str | None = None,
 ) -> str:
@@ -56,21 +56,30 @@ def create_access_token(
     Sign a JWT carrying EmployeeID (as officer_id), KGID (as badge_number), role,
     the officer's station (unit_id / unit_name), and a 24-hour expiry.
 
-    unit_id / unit_name are embedded here — and ONLY here — so the station-wide
-    rate limiter can derive the officer's station from the signed token rather
-    than trusting anything the client sends. Never read the station from the
-    request body/params.
-
-    badge_number param name kept for compatibility with existing call sites -
-    it now holds the value from Employee.KGID, not officers.badge_number.
+    Can accept a single OfficerContext model instance as the first argument,
+    or individual parameters for backward-compatibility with tests.
     """
+    if isinstance(officer_id, OfficerContext):
+        officer = officer_id
+        o_id = officer.officer_id
+        b_num = officer.badge_number
+        r = officer.role
+        u_id = officer.unit_id
+        u_name = officer.unit_name
+    else:
+        o_id = officer_id
+        b_num = badge_number
+        r = role
+        u_id = unit_id
+        u_name = unit_name
+
     expire = datetime.now(timezone.utc) + timedelta(hours=TOKEN_EXPIRE_HOURS)
     payload = {
-        "officer_id": officer_id,
-        "badge_number": badge_number,
-        "role": role,
-        "unit_id": unit_id,
-        "unit_name": unit_name,
+        "officer_id": o_id,
+        "badge_number": b_num,
+        "role": r,
+        "unit_id": u_id,
+        "unit_name": u_name,
         "exp": expire,
     }
     return jwt.encode(payload, get("APP_SECRET_KEY"), algorithm=ALGORITHM)
@@ -178,36 +187,57 @@ async def login(badge_number: str, password: str) -> dict:
         "WHERE e.KGID = %s AND e.is_active = TRUE",
         (badge_number,),
     )
-    if not rows:
-        raise _unauthorized("Invalid badge number or password.")
 
-    employee = rows[0]
-    stored_hash = employee.get("password_hash")
+    # To prevent username/badge number enumeration timing attacks, we must always perform
+    # a password check (bcrypt verification), even if the badge number doesn't exist.
+    # We use a dummy hash when the officer is not found or has no password hash.
+    # Generated with bcrypt.hashpw(b"dummy_password", bcrypt.gensalt(12))
+    dummy_hash = "$2b$12$W0REyqYMEPRtm.AWLyqVEu2mbipBQzwmoo9QPRQqsbPbo5.L/uUYa"
+
+    if rows:
+        employee = rows[0]
+        stored_hash = employee.get("password_hash") or dummy_hash
+        user_exists = True
+    else:
+        employee = None
+        stored_hash = dummy_hash
+        user_exists = False
+
     # bcrypt.checkpw is deliberately slow (CPU-bound, ~100-300ms) and has no
     # async variant. Running it directly here would block the whole event
     # loop for that duration — offload it to a worker thread instead.
-    if not stored_hash or not await asyncio.to_thread(
-        bcrypt.checkpw, password.encode("utf-8"), stored_hash.encode("utf-8")
-    ):
+    try:
+        password_correct = await asyncio.to_thread(
+            bcrypt.checkpw, password.encode("utf-8"), stored_hash.encode("utf-8")
+        )
+    except ValueError:
+        password_correct = False
+
+    if not user_exists or not password_correct:
         raise _unauthorized("Invalid badge number or password.")
 
-    token = create_access_token(
-        employee["EmployeeID"],
-        employee["KGID"],
-        employee["role"],
+    officer_context = OfficerContext(
+        officer_id=employee["EmployeeID"],
+        badge_number=employee["KGID"],
+        role=employee["role"] or "",
         unit_id=employee.get("UnitID"),
-        unit_name=employee.get("UnitName"),
+        unit_name=employee.get("UnitName") or "",
     )
+    token = create_access_token(officer_context)
+
+    from routers.auth import OfficerInfo
+    officer_info = OfficerInfo(
+        officer_id=employee["EmployeeID"],
+        badge_number=employee["KGID"],
+        full_name=employee["FirstName"] or "",
+        rank=employee["rank"] or "",
+        role=employee["role"] or "",
+        unit_id=employee.get("UnitID"),
+        unit_name=employee.get("UnitName") or "",
+    )
+
     return {
         "access_token": token,
-        "officer": {
-            "officer_id": employee["EmployeeID"],
-            "badge_number": employee["KGID"],
-            "full_name": employee["FirstName"],
-            "rank": employee["rank"] or "",
-            "role": employee.get("role") or "",
-            "unit_id": employee.get("UnitID"),
-            "unit_name": employee.get("UnitName") or "",
-        },
+        "officer": officer_info,
     }
 

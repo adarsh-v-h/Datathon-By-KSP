@@ -198,14 +198,32 @@ app.add_exception_handler(HTTPException, http_exception_handler)
 # backend directly) and as a belt-and-braces layer for the actual (non-OPTIONS)
 # responses.
 from fastapi.middleware.cors import CORSMiddleware
+from urllib.parse import urlparse
+
+def _sanitize_origin(url: str) -> str:
+    parsed = urlparse(url.strip())
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return url.strip().rstrip("/")
 
 _allowed_origins = ["http://localhost:5173"]
+
+# Add FRONTEND_URL if configured
+try:
+    frontend_url = get("FRONTEND_URL")
+    sanitized = _sanitize_origin(frontend_url)
+    if sanitized and sanitized not in _allowed_origins:
+        _allowed_origins.append(sanitized)
+except Exception:
+    pass
+
+# Add any additional ALLOWED_ORIGINS if configured
 try:
     extra = get("ALLOWED_ORIGINS")
     for o in extra.split(","):
-        o = o.strip()
-        if o and o not in _allowed_origins:
-            _allowed_origins.append(o)
+        sanitized = _sanitize_origin(o)
+        if sanitized and sanitized not in _allowed_origins:
+            _allowed_origins.append(sanitized)
 except Exception:
     pass
 
@@ -495,8 +513,6 @@ async def analytics_build_endpoint():
     from pipeline.trend_analytics import refresh_analytics_cache
     await refresh_analytics_cache()
     return {"status": "success", "message": "Trend analytics cache rebuild completed."}
-
-
 
 
 if __name__ == "__main__":

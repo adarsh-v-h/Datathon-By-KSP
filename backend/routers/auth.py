@@ -99,9 +99,13 @@ async def login_route(payload: LoginRequest, req: Request) -> LoginResponse:
     asyncio.create_task(ping_model("MODEL_ANSWER"))
     asyncio.create_task(ping_zia())
 
+    officer_val = result["officer"]
+    if not isinstance(officer_val, OfficerInfo):
+        officer_val = OfficerInfo(**officer_val)
+
     return LoginResponse(
         access_token=result["access_token"],
-        officer=OfficerInfo(**result["officer"]),
+        officer=officer_val,
     )
 
 
