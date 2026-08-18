@@ -1323,7 +1323,7 @@ To handle Zoho Catalyst NoSQL credential limitations in local development enviro
 
 | Function | Description |
 |----------|-------------|
-| `login_route(payload, req)` | `POST /api/auth/login` — (1) extracts client IP; (2) checks `check_login_attempt(ip, badge_number)` backed by `CACHE_SEGMENT_SECURITY`; (3) verifies `recaptcha_token` if required; (4) calls `login()`. On failure, records attempt (HTTP 429 after 10 attempts). On success, calls `reset_login_attempts()`. Returns `LoginResponse`. |
+| `login_route(payload, req, background_tasks)` | `POST /api/auth/login` — (1) extracts client IP; (2) checks `check_login_attempt(ip, badge_number)` backed by `CACHE_SEGMENT_SECURITY`; (3) verifies `recaptcha_token` if required; (4) calls `login()`. On failure, records attempt (HTTP 429 after 10 attempts). On success, calls `reset_login_attempts()` and queues the model and Zia warming tasks on FastAPI `BackgroundTasks`. Returns `LoginResponse`. |
 | `logout_route()` | `POST /api/auth/logout` — stateless, returns `{"message": "Logged out successfully."}`. |
 
 ---
@@ -2163,7 +2163,7 @@ the suggestions) and during an active chat (pinned at the bottom).
 
 **Behavior:**
 - Accepts either `onSelect` (current sidebar) or `onSelectSession` (legacy) as the row-click handler — `handleSelect = onSelect || onSelectSession` for backward compatibility.
-- State precedence: **error** (shows the message + a Retry button calling `onRetry`) → **loading** ("Loading conversations…") → **empty** ("No conversations yet. Start a new chat!") → the list.
+- State precedence: **error** (shows the message + a Retry button calling `onRetry`) → **loading** (pulses 4 staggered skeleton items with shimmer gradients matching the sidebar layout) → **empty** ("No conversations yet. Start a new chat!") → the list.
 - Sessions render in the order given (backend orders newest-first by `updated_at`); the component does not re-sort.
 - Wrapped in `React.memo`; rows are memoized `SessionItem`s so unrelated `ChatWindow` re-renders (streaming tokens, composer input) don't re-render the whole list.
 
@@ -2706,7 +2706,7 @@ The migration achieves the architectural goals (service isolation, independent s
 
 **Backend:**
 - `backend/graph/network_builder.py` — `build_graph_for_fir(fir_id)` and `build_graph_for_accused(accused_id)` return vis.js-compatible `{"nodes": [...], "edges": [...]}`. Node IDs are namespaced by entity type (`case_2`, `accused_5`) to avoid cross-table ID collisions. Live network graph derives edges on demand from Accused and CaseMaster linkages (Option A / MIGRATE_STEP4).
-- `backend/routers/chat.py` — `GET /api/graph/fir/{fir_id}` and `GET /api/graph/accused/{accused_id}`. Auth-gated via `get_current_officer`. **No ownership check** by design: case/accused data is station-scoped, not officer-owned (unlike chat sessions). Always HTTP 200 (empty graph on error, never 500).
+- `backend/routers/chat.py` — `GET /api/graph/fir/{fir_id}` and `GET /api/graph/accused/{accused_id}`. Auth-gated via `get_current_officer`. **No ownership check** by design: case/accused data is station-scoped, not officer-owned (unlike chat sessions). Always HTTP 200 (empty graph on error, never 500). Added streaming route support (`GET /api/graph/fir/{fir_id}/stream` and `GET /api/graph/accused/{accused_id}/stream`) returning SSE payloads with `no-cache`, `no-transform`, `x-accel-buffering=no` and keep-alive headers to bypass proxy buffering.
 
 **Frontend:**
 - `NetworkGraph.jsx` — vis-network modal, color-coded by entity group, loading/empty/error states, instance destroyed on unmount. **Lazy-loaded** via `React.lazy` so vis-network (≈653 KB) is code-split into its own chunk fetched only when an officer first opens a graph — main bundle unchanged.
@@ -3436,7 +3436,7 @@ The following files at the project root are one-time local MySQL migration artif
 1. **Decoupled Zia Cognitive Services Warming (`ping_tts`, `ping_stt`, `ping_ttt`, `ping_zia`):**
    Added dedicated keep-warm functions to `zia/zia_service.py` (`ping_tts()`, `ping_stt()`, `ping_ttt()`). `ping_zia()` (aliased as `ping_voice`) executes all 3 pings in parallel using `asyncio.gather(ping_tts(), ping_stt(), ping_ttt(), return_exceptions=True)`. This keeps `TTSService` (Port 50053), `STTService` (Port 50054), and `TTTService` (Port 50055) and their respective serverless containers hot continuously without head-of-line blocking.
 2. **Pre-warming on Login:**
-   Added a fire-and-forget pre-warm task in `routers/auth.py::login_route` right after successful user authentication. It initiates non-blocking `asyncio` tasks to ping the SQL generating GLM (`MODEL_SQL`), the answer GLM (`MODEL_ANSWER`), and the Zia cognitive services (`ping_zia()`). This keeps the models hot while the officer is logging in and reading their dashboard before executing their first query.
+   Added a fire-and-forget pre-warm task in `routers/auth.py::login_route` right after successful user authentication. It queues non-blocking tasks to ping the SQL generating GLM (`MODEL_SQL`), the answer GLM (`MODEL_ANSWER`), and the Zia cognitive services (`ping_zia()`) using FastAPI's `BackgroundTasks`. This keeps the models hot while the officer is logging in and reading their dashboard before executing their first query.
 3. **Background Keep-Warm Loop:**
    Started a background asyncio loop task in `main.py` lifespan startup. This runs every 4 minutes in parallel and pings `MODEL_SQL`, `MODEL_ANSWER`, and `ping_zia()`. It is cleanly cancelled and closed during the application shutdown phase to avoid resource leaks.
 4. **Lightweight `/internal/warm` Endpoint:**
