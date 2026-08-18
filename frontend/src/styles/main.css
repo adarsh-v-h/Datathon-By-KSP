@@ -1448,6 +1448,50 @@ textarea {
 }
 
 /*
+ * Skeleton loader for conversation history. Represents a pulsing placeholder state.
+ */
+.session-item--skeleton {
+  pointer-events: none;
+  cursor: default;
+  background: transparent !important;
+  border-left-color: transparent !important;
+}
+
+.session-item__skeleton-title {
+  height: 14px;
+  background-color: var(--hairline-soft);
+  border-radius: var(--r-sm, 4px);
+}
+
+.session-item__skeleton-meta {
+  display: inline-block;
+  height: 10px;
+  background-color: var(--hairline-soft);
+  border-radius: var(--r-sm, 4px);
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.session-item--skeleton .session-item__skeleton-title,
+.session-item--skeleton .session-item__skeleton-meta {
+  background: linear-gradient(
+    90deg,
+    var(--hairline-soft) 25%,
+    var(--hairline) 37%,
+    var(--hairline-soft) 63%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.8s infinite linear;
+}
+
+/*
  * Standalone spinner helper for any other context that needs one inline (e.g.
  * buttons). Matches the sidebar loading ring so spinners stay visually uniform.
  */

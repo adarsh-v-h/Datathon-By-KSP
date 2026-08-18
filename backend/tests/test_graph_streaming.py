@@ -1,4 +1,5 @@
 import json
+# pyrefly: ignore [missing-import]
 import pytest
 from fastapi.testclient import TestClient
 from main import app
@@ -29,6 +30,9 @@ def test_stream_graph_by_fir_structure_and_data(auth_headers):
     response = client.get(f"/api/graph/fir/1/stream?token={token}", headers=headers)
     assert response.status_code == 200
     assert "text/event-stream" in response.headers.get("content-type", "")
+    assert response.headers.get("cache-control") == "no-cache, no-transform"
+    assert response.headers.get("x-accel-buffering") == "no"
+    assert response.headers.get("connection") == "keep-alive"
 
     # Parse SSE payload lines
     content = response.text
@@ -76,6 +80,9 @@ def test_stream_graph_by_accused_structure_and_data(auth_headers):
     response = client.get(f"/api/graph/accused/1/stream?token={token}", headers=headers)
     assert response.status_code == 200
     assert "text/event-stream" in response.headers.get("content-type", "")
+    assert response.headers.get("cache-control") == "no-cache, no-transform"
+    assert response.headers.get("x-accel-buffering") == "no"
+    assert response.headers.get("connection") == "keep-alive"
 
     content = response.text
     lines = [line.strip() for line in content.split("\n\n") if line.strip()]

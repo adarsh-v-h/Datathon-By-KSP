@@ -7,7 +7,7 @@ Integrates reCAPTCHA token verification & Catalyst Cache login protection.
 import sys
 import asyncio
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
 from pydantic import BaseModel, Field
 
 from auth.login_rate_limiter import check_login_attempt, record_failed_attempt, reset_login_attempts
@@ -46,7 +46,11 @@ def _log(msg: str) -> None:
 
 
 @router.post("/api/auth/login", response_model=LoginResponse)
-async def login_route(payload: LoginRequest, req: Request) -> LoginResponse:
+async def login_route(
+    payload: LoginRequest,
+    req: Request,
+    background_tasks: BackgroundTasks,
+) -> LoginResponse:
     """
     Validate credentials and issue a JWT.
 
@@ -95,9 +99,9 @@ async def login_route(payload: LoginRequest, req: Request) -> LoginResponse:
     await reset_login_attempts(client_ip, payload.badge_number)
 
     # Pre-warm LLM models and Zia voice services non-blockingly (fire-and-forget)
-    asyncio.create_task(ping_model("MODEL_SQL"))
-    asyncio.create_task(ping_model("MODEL_ANSWER"))
-    asyncio.create_task(ping_zia())
+    background_tasks.add_task(ping_model, "MODEL_SQL")
+    background_tasks.add_task(ping_model, "MODEL_ANSWER")
+    background_tasks.add_task(ping_zia)
 
     officer_val = result["officer"]
     if not isinstance(officer_val, OfficerInfo):

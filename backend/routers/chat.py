@@ -243,7 +243,15 @@ async def graph_by_fir_stream(
             yield f"data: {orjson.dumps(chunk).decode('utf-8')}\n\n"
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @router.get("/api/graph/accused/{accused_id}")
@@ -271,7 +279,15 @@ async def graph_by_accused_stream(
             yield f"data: {orjson.dumps(chunk).decode('utf-8')}\n\n"
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @router.get("/api/chat/sessions", response_model=SessionListResponse)
