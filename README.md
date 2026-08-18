@@ -2,7 +2,7 @@
 
 A high-performance natural language crime intelligence platform for Karnataka State Police. Officers ask questions in plain English or Kannada, the system converts them to optimized MySQL queries using an LLM, executes them against the crime database, and streams formatted executive briefs with interactive tabular results.
 
-> See [Support Documents/Docs.md](Support%20Documents/Docs.md) for full technical documentation — every file, function, C++ extension, serverless microservice, and data flow.
+> See [Docs.md](docs/support_documents/Docs.md) for full technical documentation — every file, function, C++ extension, serverless microservice, and data flow.
 
 ---
 
@@ -70,10 +70,11 @@ A high-performance natural language crime intelligence platform for Karnataka St
 │   ├── pdf_exporter/            # PDF report rendering microservice (Node18 / PDFKit)
 │   └── analytics_builder/       # Trend analytics SQL aggregation worker (Node18 / MySQL2)
 │
-├── Support Documents/
-│   ├── Docs.md                  # Full technical documentation
-│   ├── DESIGN.md                # Frontend design spec
-│   └── DEPLOYMENT.md            # Deployment reference
+├── docs/
+│   └── support_documents/
+│       ├── Docs.md              # Full technical documentation
+│       ├── DESIGN.md            # Frontend design spec
+│       └── DEPLOYMENT.md        # Deployment reference
 │
 ├── backend/
 │   ├── main.py                  # FastAPI app, startup lifespan, internal triggers
