@@ -33,16 +33,3 @@ services:
       - /app/node_modules
     command: npm run dev -- --host 0.0.0.0
 
-  # One-shot test runner. Usage: docker compose run --rm backend-test
-  backend-test:
-    build:
-      context: .
-      dockerfile: docker/backend.Dockerfile
-    env_file:
-      - .env
-    volumes:
-      - ./backend:/app
-      - ./requirements.txt:/requirements-test.txt
-    command: sh -c "pip install -q hypothesis && python -m pytest /app/tests/ -q"
-    profiles:
-      - test

@@ -10,7 +10,6 @@ pydantic==2.8.2
 reportlab==5.0.0
 bcrypt==4.2.0
 python-multipart==0.0.12
-pytest-asyncio==0.24.0
 
 # gRPC
 grpcio==1.83.0

@@ -107,7 +107,6 @@ A high-performance natural language crime intelligence platform for Karnataka St
 │   │   ├── analytics.py         # Trend analytics endpoints
 │   │   ├── reports.py           # Document report analysis
 │   │   └── voice.py             # Zia STT / TTS / Translate routes
-│   └── tests/                   # 50 active unit & pipeline tests
 │
 └── frontend/
     ├── src/
@@ -142,19 +141,47 @@ A high-performance natural language crime intelligence platform for Karnataka St
 
 ---
 
-## Running Tests
+## Running the Application Locally
 
-Run the complete automated backend test suite (225 tests total across all 22 test modules):
-
-```bash
-STRICT_DEVELOPMENT_MODE=true .venv/bin/pytest backend/tests/
-```
-
-Frontend production build check:
+You can run the full application locally using Docker Compose, which boots both the frontend and backend services:
 
 ```bash
-cd frontend && npm run build
+docker compose up
 ```
+
+- **Backend Gateway** runs on `http://localhost:8000` (FastAPI with reload enabled).
+- **Frontend Web App** runs on `http://localhost:5173` (Vite dev server).
+
+For manual execution (without Docker):
+
+1. **Backend**:
+   ```bash
+   cd backend
+   pip install -r requirements.txt
+   uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+   ```
+2. **Frontend**:
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
+
+---
+
+## Database Schema Creation & Setup
+
+To initialize the database tables on your configured MySQL database (like the AWS RDS MySQL instance configured in your `.env` file):
+
+1. Make sure your `.env` has the correct `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` set.
+2. Run the database setup script to create the schema:
+   ```bash
+   python backend/tools/setup_db.py
+   ```
+3. To create the tables and seed them with default/demo data:
+   ```bash
+   python backend/tools/setup_db.py --seed
+   ```
 
 ---
 
